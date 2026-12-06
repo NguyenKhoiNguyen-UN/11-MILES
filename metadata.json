@@ -1,0 +1,6 @@
+{
+  "name": "11 Dặm Đường — VHS Horror",
+  "description": "Trò chơi kinh dị lái xe góc nhìn thứ nhất theo truyền thuyết 11 Dặm Đường với đồ họa băng từ VHS 1994.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
