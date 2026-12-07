@@ -1,3 +1,9 @@
+import type {
+  GraphicsQualityPreset,
+  RenderTelemetrySnapshot,
+  VhsEffectConfig,
+} from '../rendering/graphicsPresets';
+
 export type GameMode = 'STORY';
 
 export type GameStateId =
@@ -32,15 +38,19 @@ export interface StatePermissions {
 export interface AccessibilitySettings {
   vhsEnabled: boolean;
   vhsIntensity: number; // 0..1
+  vhsConfig?: VhsEffectConfig;
   steeringAssist: boolean;
   autoShiftAssist: boolean;
   fovDeg: number; // 54..78
   cameraShakeScale: number; // 0..1
   subtitlesEnabled: boolean;
   skipVisionLossSequences: boolean;
+  reducedEffects: boolean;
   masterVolume: number; // 0..1
   muted: boolean;
-  graphicsQuality: 'high' | 'low';
+  graphicsQuality: GraphicsQualityPreset;
+  adaptiveResolution?: boolean;
+  manualRenderScale?: number; // 0.65..1.0
 }
 
 export interface PersistedUserPrefs {
@@ -149,6 +159,15 @@ export interface MileProfile {
   audioProfile: string;
 }
 
+export type StoryEventLifecycleState =
+  | 'PENDING'
+  | 'FORESHADOW'
+  | 'REVEAL'
+  | 'HOLD'
+  | 'RECOVERY'
+  | 'COMPLETED'
+  | 'CANCELLED';
+
 export interface EngineDiagnostics {
   state: GameStateId;
   paused: boolean;
@@ -189,5 +208,26 @@ export interface EngineDiagnostics {
   measuredRouteLengthM?: number;
   routeArcLengthErrorPct?: number;
   renderOriginRebaseCount?: number;
-  graphicsQuality?: 'high' | 'low';
+  graphicsQuality?: GraphicsQualityPreset;
+  // Phase 05 Story Director & Psychological Horror Diagnostics
+  storyProfileId?: string;
+  storyProfileTheme?: string;
+  storyEventId?: string | null;
+  storyEventState?: StoryEventLifecycleState;
+  storyCompletedMandatoryIds?: string[];
+  storyPendingMandatoryIds?: string[];
+  storyTotalMandatoryCount?: number;
+  storyActiveEntities?: string[];
+  storyInternalTension?: number;
+  storyActiveVehicleOverrides?: string[];
+  storyCameraPolicy?: string;
+  storyCleanupCount?: number;
+  storyCancelledCount?: number;
+  storyCinematicActive?: boolean;
+  storyCinematicId?: string | null;
+  reducedEffects?: boolean;
+  skipVisionLossSequences?: boolean;
+  vhsEnabled?: boolean;
+  // Phase 06 Rendering, Post-Processing & Performance Telemetry
+  renderTelemetry?: RenderTelemetrySnapshot;
 }

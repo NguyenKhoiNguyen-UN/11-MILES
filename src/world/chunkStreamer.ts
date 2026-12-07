@@ -11,9 +11,13 @@ import {
   getChunkIndexForRouteS,
   type LogicalChunkDescriptor,
 } from './routeGenerator';
+import {
+  getGraphicsPresetSpec,
+  type GraphicsQualityPreset,
+} from '../rendering/graphicsPresets';
 import { WorldAssetLibrary } from './worldAssetLibrary';
 
-export type GraphicsQualityPreset = 'high' | 'low';
+export type { GraphicsQualityPreset };
 
 export interface StreamingDiagnostics {
   activeChunkCount: number;
@@ -156,8 +160,9 @@ export class WorldChunkStreamer {
     const centerIdx = getChunkIndexForRouteS(routeS);
     this.currentChunkIndex = centerIdx;
 
-    const loadBehind = this.quality === 'high' ? 2 : 1;
-    const loadAhead = this.quality === 'high' ? 3 : 2;
+    const spec = getGraphicsPresetSpec(this.quality);
+    const loadBehind = spec.chunkLoadBehind;
+    const loadAhead = spec.chunkLoadAhead;
     const keepBehind = loadBehind + 1; // Hysteresis prevents thrashing on reverse/seam crossing
     const keepAhead = loadAhead + 1;
 
@@ -618,6 +623,9 @@ export class WorldChunkStreamer {
     postInst.instanceMatrix.needsUpdate = true;
     railInst.instanceMatrix.needsUpdate = true;
     wireInst.instanceMatrix.needsUpdate = true;
+    postInst.castShadow = true;
+    postInst.receiveShadow = true;
+    railInst.receiveShadow = true;
     postInst.computeBoundingSphere();
     railInst.computeBoundingSphere();
     wireInst.computeBoundingSphere();
@@ -807,7 +815,8 @@ export class WorldChunkStreamer {
     const t0 = this.nowMs();
     const desc = rec.descriptor;
     const biome = desc.biome;
-    const densityMult = this.quality === 'high' ? 1.0 : 0.56;
+    const spec = getGraphicsPresetSpec(this.quality);
+    const densityMult = spec.foliageDensityMult;
     const rng = new SeededRng(
       `${this.route.generatorVersion}:${this.route.seed}:decor:${desc.chunkIndex}`,
     );
@@ -925,7 +934,7 @@ export class WorldChunkStreamer {
     }
 
     // 3. Far Canopy Silhouette Ridges (66 - 125 m flanks + Mile 5 far-shore wooded skyline)
-    const farSteps = this.quality === 'high' ? 12 : 7;
+    const farSteps = spec.farRidgeSteps;
     for (let i = 0; i < farSteps; i++) {
       const s = desc.startS + ((i + 0.5) / farSteps) * desc.lengthM;
       const f = this.route.sampleAt(s);
@@ -1049,16 +1058,16 @@ export class WorldChunkStreamer {
         ? this.library.barkCharredMaterial
         : this.library.barkDarkMaterial;
 
-    this.addInstanced(rec.group, this.library.pineTrunkGeo, barkMat, pineMats);
+    this.addInstanced(rec.group, this.library.pineTrunkGeo, barkMat, pineMats, undefined, true);
     this.addInstanced(rec.group, this.library.pineFoliageGeo, this.library.foliageConiferMaterial, pineMats, pineCols);
 
-    this.addInstanced(rec.group, this.library.spruceTrunkGeo, barkMat, spruceMats);
+    this.addInstanced(rec.group, this.library.spruceTrunkGeo, barkMat, spruceMats, undefined, true);
     this.addInstanced(rec.group, this.library.spruceFoliageGeo, this.library.foliageConiferMaterial, spruceMats, spruceCols);
 
-    this.addInstanced(rec.group, this.library.birchTrunkGeo, this.library.barkBirchMaterial, birchMats);
+    this.addInstanced(rec.group, this.library.birchTrunkGeo, this.library.barkBirchMaterial, birchMats, undefined, true);
     this.addInstanced(rec.group, this.library.birchFoliageGeo, this.library.foliageBirchMaterial, birchMats, birchCols);
 
-    this.addInstanced(rec.group, this.library.snagTrunkGeo, barkMat, snagMats);
+    this.addInstanced(rec.group, this.library.snagTrunkGeo, barkMat, snagMats, undefined, true);
 
     this.addInstanced(rec.group, this.library.midTreeTrunkGeo, barkMat, midMats);
     this.addInstanced(rec.group, this.library.midTreeFoliageGeo, this.library.foliageConiferMaterial, midMats, midCols);
@@ -1080,6 +1089,7 @@ export class WorldChunkStreamer {
     mat: THREE.Material,
     matrices: THREE.Matrix4[],
     colors?: THREE.Color[],
+    castShadow = false,
   ): void {
     if (matrices.length === 0) return;
     const inst = new THREE.InstancedMesh(geo, mat, matrices.length);
@@ -1091,6 +1101,8 @@ export class WorldChunkStreamer {
     }
     inst.instanceMatrix.needsUpdate = true;
     if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+    inst.castShadow = castShadow;
+    inst.receiveShadow = castShadow;
     inst.computeBoundingSphere();
     group.add(inst);
   }

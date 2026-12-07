@@ -1,5 +1,18 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { AdaptiveResolutionController } from '../rendering/adaptiveResolution';
+import {
+  DEFAULT_VHS_EFFECT_CONFIG,
+  detectWebGLCapabilities,
+  getGraphicsPresetSpec,
+  type GraphicsQualityPreset,
+  type RenderTelemetrySnapshot,
+  type VhsEffectConfig,
+  type WebGLCapabilityReport,
+} from '../rendering/graphicsPresets';
+import { VhsPostProcessPipeline } from '../rendering/vhsPostProcess';
+import { AtmosphericEntitySystem } from '../story/entitySystem';
+import type { StoryDirectorFrame } from '../story/storyDirector';
 import type { CockpitState } from '../vehicle/cockpitState';
 import {
   VehicleAssetAdapter,
@@ -11,7 +24,6 @@ import type { VehiclePhysicsState, VehiclePoseSnapshot } from '../vehicle/vehicl
 import { clampDriverCameraLook } from '../vehicle/volvoMapping';
 import {
   WorldChunkStreamer,
-  type GraphicsQualityPreset,
   type StreamingDiagnostics,
 } from '../world/chunkStreamer';
 import type { ProceduralWorldRoute } from '../world/routeGenerator';
@@ -28,6 +40,7 @@ const _targetSkyColor = new THREE.Color();
 const _targetHemiSky = new THREE.Color();
 const _targetHemiGround = new THREE.Color();
 const _targetMoonColor = new THREE.Color();
+const _storyTintColor = new THREE.Color();
 const _ndcVec = new THREE.Vector2();
 
 const PARTICLE_COUNT = 120;
@@ -71,8 +84,16 @@ export interface Phase04RenderContext {
   graphicsQuality: GraphicsQualityPreset;
 }
 
+export interface Phase06RenderContext {
+  vhsEnabled: boolean;
+  vhsIntensity: number;
+  vhsConfig?: VhsEffectConfig;
+  reducedEffects: boolean;
+}
+
 export class ElevenMilesScene {
   public readonly isSoftwareGl: boolean;
+  public readonly capabilities: WebGLCapabilityReport;
   public readonly renderer: THREE.WebGLRenderer;
   public readonly scene: THREE.Scene;
   public readonly camera: THREE.PerspectiveCamera;
@@ -80,6 +101,18 @@ export class ElevenMilesScene {
   private container: HTMLElement;
   private textures: ProceduralTextureSet;
   private envRT: THREE.WebGLRenderTarget;
+
+  // Phase 06 Modular VHS Post-Process, Adaptive Resolution & Preset-Scaled Rearview Mirror
+  private vhsPipeline: VhsPostProcessPipeline;
+  private adaptiveRes: AdaptiveResolutionController;
+  private activeQuality: GraphicsQualityPreset = 'high';
+  private mirrorRT: THREE.WebGLRenderTarget | null = null;
+  private mirrorCamera: THREE.PerspectiveCamera;
+  private mirrorUpdateAccS = 0;
+  private mirrorPassActive = false;
+  private lastRenderPerfMs = 0;
+  private lastDrawCalls = 0;
+  private lastRenderedTriangles = 0;
 
   // Lighting
   private fog: THREE.FogExp2;
@@ -90,6 +123,9 @@ export class ElevenMilesScene {
   // Phase 04 Authoritative Procedural World Asset Library & 93-Chunk Streamer
   private worldLibrary: WorldAssetLibrary;
   private chunkStreamer: WorldChunkStreamer | null = null;
+
+  // Phase 05 Modular Atmospheric EntitySystem (owns all story silhouettes & mirror/cabin anomalies)
+  public readonly entitySystem: AtmosphericEntitySystem;
 
   // Pooled atmospheric particle ring buffer (mist / frost / fire embers)
   private particleInst: THREE.InstancedMesh;
@@ -109,6 +145,7 @@ export class ElevenMilesScene {
   private inspectCamera: THREE.PerspectiveCamera;
   private inspectFloorNeutral: THREE.Mesh;
   private inspectGridNeutral: THREE.GridHelper;
+  private inspectGrayReference: THREE.Group;
   private inspectNightRoad: THREE.Group;
   private inspectHemi: THREE.HemisphereLight;
   private inspectKey: THREE.DirectionalLight;
@@ -140,22 +177,39 @@ export class ElevenMilesScene {
       antialias: !this.isSoftwareGl,
       powerPreference: 'high-performance',
     });
+    this.capabilities = detectWebGLCapabilities(this.renderer);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.18;
-    this.renderer.setPixelRatio(
-      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2),
-    );
+    this.renderer.toneMappingExposure = 1.12;
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
+    this.adaptiveRes = new AdaptiveResolutionController({
+      enabled: !this.isSoftwareGl,
+      minScale: 0.65,
+      maxScale: 1.0,
+      initialScale: 1.0,
+      manualScale: 1.0,
+    });
+
     const w = container.clientWidth || window.innerWidth;
     const h = container.clientHeight || window.innerHeight;
+    this.applyEffectivePixelRatio();
     this.renderer.setSize(w, h);
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
     container.appendChild(this.renderer.domElement);
+
+    const drawSize = new THREE.Vector2();
+    this.renderer.getDrawingBufferSize(drawSize);
+    this.vhsPipeline = new VhsPostProcessPipeline(
+      this.renderer,
+      Math.max(1, drawSize.x),
+      Math.max(1, drawSize.y),
+      { useHalfFloat: this.capabilities.halfFloatRenderTargetSupported && !this.isSoftwareGl },
+    );
+    this.mirrorCamera = new THREE.PerspectiveCamera(36, 4.0, 0.45, 78);
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color('#091321');
@@ -226,13 +280,23 @@ export class ElevenMilesScene {
     this.vehicleAdapter.root.rotation.y = Math.PI;
     this.carRig.add(this.vehicleAdapter.root);
 
-    // Parent driver-eye camera directly to vehicleAdapter.root (+Z forward inside chassis)
+    // Parent driver-eye & rearview mirror cameras directly to vehicleAdapter.root (+Z forward inside chassis)
     this.camera.rotation.order = 'YXZ';
     this.vehicleAdapter.root.add(this.camera);
     this.camera.position.set(0.37, 1.135, -0.045);
     this.camera.rotation.set(0, Math.PI, 0);
 
-    // Window knocker apparition outside passenger window (Mile 6/10)
+    // Rearview mirror camera sits near top of rear window looking straight backward (-Z in chassis frame)
+    this.mirrorCamera.position.set(0.0, 1.24, -1.15);
+    this.mirrorCamera.rotation.set(0, 0, 0);
+    this.vehicleAdapter.root.add(this.mirrorCamera);
+
+    // Phase 05 Atmospheric EntitySystem (world silhouettes + non-destructive cabin mirror/shadow overlays)
+    this.entitySystem = new AtmosphericEntitySystem();
+    this.scene.add(this.entitySystem.worldRoot);
+    this.vehicleAdapter.root.add(this.entitySystem.cabinRoot);
+
+    // Legacy window knocker kept hidden when Phase 05 StoryDirector is active
     this.knockerGroup = this.buildWindowKnocker();
     this.carRig.add(this.knockerGroup);
 
@@ -240,15 +304,15 @@ export class ElevenMilesScene {
     this.inspectScene = new THREE.Scene();
     this.inspectScene.background = new THREE.Color('#bcc7d2');
     this.inspectScene.environment = this.envRT.texture;
-    this.inspectScene.environmentIntensity = 0.85;
+    this.inspectScene.environmentIntensity = 0.72;
     this.inspectCamera = new THREE.PerspectiveCamera(48, w / h, 0.04, 240);
 
-    this.inspectHemi = new THREE.HemisphereLight(0xf3f7fc, 0x626b75, 1.35);
-    this.inspectKey = new THREE.DirectionalLight(0xfffaf0, 2.35);
+    this.inspectHemi = new THREE.HemisphereLight(0xf3f7fc, 0x525a63, 1.12);
+    this.inspectKey = new THREE.DirectionalLight(0xfffaf0, 2.15);
     this.inspectKey.position.set(6.5, 9.5, 7.2);
-    this.inspectRim = new THREE.DirectionalLight(0xd9e8ff, 1.05);
+    this.inspectRim = new THREE.DirectionalLight(0xd9e8ff, 0.92);
     this.inspectRim.position.set(-7.0, 5.5, -6.5);
-    this.inspectCabinFill = new THREE.PointLight(0xfff5e8, 0.85, 3.8, 1.4);
+    this.inspectCabinFill = new THREE.PointLight(0xfff5e8, 0.62, 3.6, 1.5);
     this.inspectCabinFill.position.set(0.05, 1.28, 0.15);
     this.inspectScene.add(
       this.inspectHemi,
@@ -262,7 +326,7 @@ export class ElevenMilesScene {
     this.inspectFloorNeutral = new THREE.Mesh(
       floorGeo,
       new THREE.MeshStandardMaterial({
-        color: 0x8a929b,
+        color: 0x828b94,
         roughness: 0.88,
         metalness: 0.04,
       }),
@@ -274,12 +338,29 @@ export class ElevenMilesScene {
     this.inspectGridNeutral.position.y = 0.002;
     this.inspectScene.add(this.inspectGridNeutral);
 
+    // 18% neutral gray + chrome reference spheres (shown strictly in ?diag=1 color-pipeline validation)
+    this.inspectGrayReference = new THREE.Group();
+    const graySphere = new THREE.Mesh(
+      new THREE.SphereGeometry(0.18, 20, 16),
+      new THREE.MeshStandardMaterial({ color: 0x737373, roughness: 0.82, metalness: 0.0 }),
+    );
+    graySphere.position.set(1.55, 0.22, 2.15);
+    const chromeSphere = new THREE.Mesh(
+      new THREE.SphereGeometry(0.18, 20, 16),
+      new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.06, metalness: 1.0 }),
+    );
+    chromeSphere.position.set(1.55, 0.22, 1.72);
+    this.inspectGrayReference.add(graySphere, chromeSphere);
+    this.inspectGrayReference.visible = false;
+    this.inspectScene.add(this.inspectGrayReference);
+
     this.inspectNightRoad = this.buildInspectNightRoad();
     this.inspectNightRoad.visible = false;
     this.inspectScene.add(this.inspectNightRoad);
 
     // Load supplied high-detail Volvo240.glb preserving 100% geometry & textures
     void this.vehicleAdapter.load().then((report) => {
+      this.applyGraphicsPreset('high');
       this.onVehicleLoadedCallback?.(report);
     });
 
@@ -331,7 +412,130 @@ export class ElevenMilesScene {
   }
 
   public setGraphicsQuality(quality: GraphicsQualityPreset): void {
+    this.applyGraphicsPreset(quality);
     this.chunkStreamer?.setGraphicsQuality(quality);
+  }
+
+  public setAdaptiveResolution(enabled: boolean, manualScale?: number): void {
+    this.adaptiveRes.setEnabled(enabled && !this.isSoftwareGl);
+    if (manualScale !== undefined) {
+      this.adaptiveRes.setManualScale(manualScale);
+    }
+    this.applyEffectivePixelRatio();
+  }
+
+  private applyGraphicsPreset(quality: GraphicsQualityPreset): void {
+    this.activeQuality = quality;
+    const spec = getGraphicsPresetSpec(quality);
+
+    this.adaptiveRes.setBounds(spec.renderScaleMin, spec.renderScaleMax, spec.defaultRenderScale);
+    this.applyEffectivePixelRatio();
+
+    // Preset-scaled shadow maps (disabled on Low & software WebGL; 1024 Medium, 2048 High on GPU)
+    const shadowsOn = spec.shadowMapEnabled && !this.isSoftwareGl;
+    this.renderer.shadowMap.enabled = shadowsOn;
+    this.moonLight.castShadow = shadowsOn;
+    if (shadowsOn && this.moonLight.shadow.mapSize.width !== spec.shadowMapSize) {
+      this.moonLight.shadow.mapSize.set(spec.shadowMapSize, spec.shadowMapSize);
+      this.moonLight.shadow.map?.dispose();
+      this.moonLight.shadow.map = null;
+    }
+
+    // Configure Volvo headlight shadow caster & subtle volumetric mist scatter cones
+    this.vehicleAdapter.configureRenderingQuality({
+      volumetricHeadlights: spec.headlightVolumetricCone,
+      castHeadlightShadows: shadowsOn,
+      shadowMapSize: Math.min(1024, spec.shadowMapSize),
+    });
+
+    // Configure Mile 5 Moonlit Lake shader detail
+    this.worldLibrary.setLakeDetailLevel(spec.lakeShaderDetail);
+
+    // Configure preset-scaled interior rearview mirror pass (Medium 15Hz / High 24Hz on GPU, fallback on Low/software GL)
+    const wantLiveMirror = spec.mirrorMode !== 'fallback' && !this.isSoftwareGl;
+    if (!wantLiveMirror) {
+      this.mirrorPassActive = false;
+      this.vehicleAdapter.setRearviewMirrorTexture(null);
+      if (this.mirrorRT) {
+        this.mirrorRT.dispose();
+        this.mirrorRT = null;
+      }
+    } else {
+      if (
+        !this.mirrorRT ||
+        this.mirrorRT.width !== spec.mirrorWidth ||
+        this.mirrorRT.height !== spec.mirrorHeight
+      ) {
+        this.mirrorRT?.dispose();
+        this.mirrorRT = new THREE.WebGLRenderTarget(spec.mirrorWidth, spec.mirrorHeight, {
+          minFilter: THREE.LinearFilter,
+          magFilter: THREE.LinearFilter,
+          format: THREE.RGBAFormat,
+          depthBuffer: true,
+          stencilBuffer: false,
+          colorSpace: THREE.SRGBColorSpace,
+        });
+        this.mirrorRT.texture.repeat.set(-1, 1);
+        this.mirrorRT.texture.offset.set(1, 0);
+      }
+      this.mirrorPassActive = true;
+      this.vehicleAdapter.setRearviewMirrorTexture(this.mirrorRT.texture);
+    }
+  }
+
+  private applyEffectivePixelRatio(): void {
+    const spec = getGraphicsPresetSpec(this.activeQuality);
+    const scale = this.adaptiveRes.getRenderScale();
+    const dpr = this.isSoftwareGl
+      ? Math.max(0.65, Math.min(1.0, scale))
+      : Math.min(window.devicePixelRatio || 1, spec.maxPixelRatio) * scale;
+    this.renderer.setPixelRatio(Math.max(0.5, dpr));
+  }
+
+  private updateRearviewMirrorPass(dt: number): void {
+    if (!this.mirrorPassActive || !this.mirrorRT || this.isSoftwareGl) return;
+    const spec = getGraphicsPresetSpec(this.activeQuality);
+    this.mirrorUpdateAccS += Math.max(0, dt);
+    if (this.mirrorUpdateAccS < spec.mirrorUpdateIntervalS) return;
+    this.mirrorUpdateAccS = 0;
+
+    // Hide the 352k-triangle vehicle shell briefly so mirror pass only draws lightweight world geometry
+    const prevVis = this.vehicleAdapter.visualRoot.visible;
+    const prevFxVis = this.entitySystem.cabinRoot.visible;
+    this.vehicleAdapter.visualRoot.visible = false;
+    this.entitySystem.cabinRoot.visible = false;
+
+    const prevTarget = this.renderer.getRenderTarget();
+    this.renderer.setRenderTarget(this.mirrorRT);
+    this.renderer.render(this.scene, this.mirrorCamera);
+    this.renderer.setRenderTarget(prevTarget);
+
+    this.vehicleAdapter.visualRoot.visible = prevVis;
+    this.entitySystem.cabinRoot.visible = prevFxVis;
+  }
+
+  public getRenderTelemetry(): RenderTelemetrySnapshot {
+    const spec = getGraphicsPresetSpec(this.activeQuality);
+    const adaptive = this.adaptiveRes.getMetrics();
+    return {
+      fps: adaptive.fps,
+      medianFrameMs: adaptive.medianFrameMs,
+      p95FrameMs: adaptive.p95FrameMs,
+      drawCalls: this.lastDrawCalls,
+      renderedTriangles: this.lastRenderedTriangles,
+      geometries: this.renderer.info.memory.geometries,
+      textures: this.renderer.info.memory.textures,
+      renderScale: adaptive.renderScale,
+      adaptiveResolutionEnabled: adaptive.enabled,
+      shadowMapSize: spec.shadowMapEnabled && !this.isSoftwareGl ? spec.shadowMapSize : 0,
+      shadowMapEnabled: this.renderer.shadowMap.enabled,
+      mirrorMode: this.isSoftwareGl ? 'fallback' : spec.mirrorMode,
+      mirrorPassActive: this.mirrorPassActive,
+      vhsPostPassActive: this.vhsPipeline.isLastPassActive(),
+      gpuRenderer: this.capabilities.rendererString,
+      isSoftwareGl: this.isSoftwareGl,
+      hdrRenderTarget: this.vhsPipeline.isHdrTarget(),
+    };
   }
 
   public syncWorldForTeleport(
@@ -347,6 +551,10 @@ export class ElevenMilesScene {
 
   public getWorldDiagnostics(): StreamingDiagnostics | null {
     return this.chunkStreamer ? this.chunkStreamer.getDiagnostics() : null;
+  }
+
+  public clearStoryEntities(): void {
+    this.entitySystem.clearAll();
   }
 
   private initParticles(): void {
@@ -546,26 +754,27 @@ export class ElevenMilesScene {
 
     this.inspectFloorNeutral.visible = isNeutral;
     this.inspectGridNeutral.visible = isNeutral;
+    this.inspectGrayReference.visible = isNeutral && params.showDiagnostics;
     this.inspectNightRoad.visible = !isNeutral;
 
     if (isNeutral) {
-      this.inspectScene.background = new THREE.Color('#bcc7d2');
+      this.inspectScene.background = new THREE.Color('#b6c1cc');
       this.inspectScene.fog = null;
-      this.inspectScene.environmentIntensity = 0.85;
-      this.inspectHemi.intensity = 1.4;
-      this.inspectKey.intensity = 2.4;
-      this.inspectRim.intensity = 1.1;
-      this.inspectCabinFill.intensity = isInterior ? 1.55 : 0.35;
-      this.renderer.toneMappingExposure = 1.12;
+      this.inspectScene.environmentIntensity = 0.72;
+      this.inspectHemi.intensity = 1.12;
+      this.inspectKey.intensity = 2.15;
+      this.inspectRim.intensity = 0.92;
+      this.inspectCabinFill.intensity = isInterior ? 0.68 : 0.22;
+      this.renderer.toneMappingExposure = 1.04;
     } else {
       this.inspectScene.background = new THREE.Color('#050910');
       this.inspectScene.fog = new THREE.FogExp2('#070d16', 0.018);
-      this.inspectScene.environmentIntensity = 0.16;
-      this.inspectHemi.intensity = 0.22;
-      this.inspectKey.intensity = 0.25;
-      this.inspectRim.intensity = 0.18;
-      this.inspectCabinFill.intensity = isInterior ? 0.22 : 0.06;
-      this.renderer.toneMappingExposure = 1.18;
+      this.inspectScene.environmentIntensity = 0.14;
+      this.inspectHemi.intensity = 0.2;
+      this.inspectKey.intensity = 0.22;
+      this.inspectRim.intensity = 0.16;
+      this.inspectCabinFill.intensity = isInterior ? 0.18 : 0.05;
+      this.renderer.toneMappingExposure = 1.12;
     }
 
     const camSpec = this.vehicleAdapter.getLocalCameraPreset(params.preset);
@@ -574,7 +783,10 @@ export class ElevenMilesScene {
     this.inspectCamera.lookAt(camSpec.lookAt);
     this.inspectCamera.updateProjectionMatrix();
 
+    this.renderer.setRenderTarget(null);
     this.renderer.render(this.inspectScene, this.inspectCamera);
+    this.lastDrawCalls = this.renderer.info.render.calls;
+    this.lastRenderedTriangles = this.renderer.info.render.triangles;
   }
 
   private createHazardMesh(entity: HazardEntity): HazardVisual {
@@ -790,15 +1002,32 @@ export class ElevenMilesScene {
       showDiagnostics?: boolean;
     },
     phase04?: Phase04RenderContext,
+    phase05?: StoryDirectorFrame | null,
+    phase06?: Phase06RenderContext,
   ): void {
     if (this.contextLost) return;
 
+    const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (this.lastRenderPerfMs > 0) {
+      const realFrameMs = nowPerf - this.lastRenderPerfMs;
+      if (this.adaptiveRes.recordFrame(realFrameMs)) {
+        this.applyEffectivePixelRatio();
+      }
+    }
+    this.lastRenderPerfMs = nowPerf;
+
     this.idleTime += dt;
     this.ensureVehicleParent(false);
-    this.renderer.toneMappingExposure = 1.18;
+    const storyVis = phase05?.visualEffects ?? null;
+    const storyVeh = phase05?.vehicleEffects ?? null;
 
-    // Advance animated water surface ripples & moonlight shimmer
-    this.worldLibrary.updateWaterTime(this.idleTime);
+    this.renderer.toneMappingExposure = 1.12 + (storyVis ? storyVis.exposureOffset : 0);
+
+    // Advance animated water surface ripples & nocturnal forest wind sway
+    this.worldLibrary.updateWaterTime(
+      this.idleTime,
+      phase04 ? phase04.blendedEnv.windIntensity : 0.35,
+    );
 
     let origin = { x: 0, y: 0, z: 0 };
     let carRenderX = 0;
@@ -810,6 +1039,9 @@ export class ElevenMilesScene {
     let roadRz = 0;
 
     if (phase04) {
+      if (phase04.graphicsQuality !== this.activeQuality) {
+        this.applyGraphicsPreset(phase04.graphicsQuality);
+      }
       if (this.chunkStreamer) {
         this.chunkStreamer.setGraphicsQuality(phase04.graphicsQuality);
       }
@@ -861,13 +1093,30 @@ export class ElevenMilesScene {
     this.headSpringX += (targetHeadX - this.headSpringX) * springLerp;
     this.headSpringY += (targetHeadY - this.headSpringY) * springLerp;
 
-    const shakeAmp = state.cameraTrauma * state.cameraTrauma * 0.065 * shakeScale;
+    const shakeAmp = state.cameraTrauma * state.cameraTrauma * 0.055 * shakeScale;
     const sx = (Math.random() - 0.5) * shakeAmp;
     const sy = (Math.random() - 0.5) * shakeAmp;
 
+    // Controlled cinematic camera framing ONLY during automated STORY_CINEMATIC (never forces camera in manual play!)
+    let desiredYaw = phase03 ? phase03.lookYawRad : 0;
+    let desiredPitch = phase03 ? phase03.lookPitchRad : -0.05;
+    if (storyVis && storyVis.cameraPolicy !== 'free_cabin' && storyVis.cameraFramingBlend > 0.01) {
+      const blend = storyVis.cameraFramingBlend;
+      const cinYaw =
+        storyVis.cameraPolicy === 'cinematic_m9_powerloss'
+          ? Math.sin(this.idleTime * 0.42) * 0.14
+          : Math.sin(this.idleTime * 0.35) * 0.08;
+      const cinPitch =
+        storyVis.cameraPolicy === 'cinematic_m9_powerloss'
+          ? -0.08 + Math.cos(this.idleTime * 0.36) * 0.03
+          : 0.02 + Math.sin(this.idleTime * 0.28) * 0.025;
+      desiredYaw = desiredYaw * (1 - blend) + cinYaw * blend;
+      desiredPitch = desiredPitch * (1 - blend) + cinPitch * blend;
+    }
+
     const clampedLook = clampDriverCameraLook(
-      phase03 ? phase03.lookYawRad : 0,
-      phase03 ? phase03.lookPitchRad : -0.05,
+      desiredYaw,
+      desiredPitch,
       this.headSpringX + sx,
       this.headSpringY + sy,
       0,
@@ -881,48 +1130,39 @@ export class ElevenMilesScene {
     this.camera.rotation.set(
       clampedLook.pitchRad + sy * 0.45,
       Math.PI + clampedLook.yawRad + sx * 0.45,
-      sx * 0.25,
+      sx * 0.2,
     );
 
-    // Adjustable base FOV + subtle speed sensation
+    // Adjustable base FOV + subtle speed sensation + restrained cinematic compression
     const baseFov = phase03 ? phase03.baseFovDeg : 64;
-    const targetFov = Math.min(82, baseFov + speedRatio * 5.0);
+    const climaxFovShift = storyVis ? -storyVis.worldDistortion * 3.5 : 0;
+    const targetFov = Math.max(52, Math.min(82, baseFov + speedRatio * 5.0 + climaxFovShift));
     this.currentFov += (targetFov - this.currentFov) * (1 - Math.exp(-5 * Math.max(0.001, dt)));
     if (Math.abs(this.camera.fov - this.currentFov) > 0.05) {
       this.camera.fov = this.currentFov;
       this.camera.updateProjectionMatrix();
     }
 
-    // Apply live physics + cockpit state to the high-detail Volvo 240 adapter
-    let flickerScale = 1.0;
-    if (state.switches.headlights && state.currentMile === 9) {
-      const flick = Math.sin(this.idleTime * 27) * Math.cos(this.idleTime * 13);
-      if (flick > 0.72) flickerScale = 0.25;
-    }
-    const threatGlow =
-      state.knockIntensity > 0.25 || state.currentMile === 11
-        ? 0.55 + Math.sin(this.idleTime * 9) * 0.25
-        : 0;
+    // Apply live physics + cockpit state + reversible StoryVehicleEffects to the high-detail Volvo 240 adapter
+    const threatGlow = storyVis
+      ? storyVis.redClimaxIntensity * 0.35 + storyVis.rearMirrorAnomaly * 0.18
+      : 0;
 
     if (phase03) {
       this.vehicleAdapter.setDiagnosticsVisible(Boolean(phase03.showDiagnostics));
       this.vehicleAdapter.applyState(phase03.physics, phase03.cockpit, phase03.pose, {
         applyWorldTransform: false,
-        headlightFlickerScale: flickerScale,
+        headlightFlickerScale: 1,
         rearMirrorThreatGlow: threatGlow,
+        storyEffects: storyVeh,
+        elapsedTimeS: this.idleTime,
       });
     }
 
-    // Window knocker apparition outside passenger window
-    if (state.knockIntensity > 0.22 && state.phase === 'playing') {
-      this.knockerGroup.visible = true;
-      this.knockerGroup.position.x = 1.48 - state.knockIntensity * 0.26;
-      this.knockerGroup.position.y = 1.15 + Math.sin(this.idleTime * 11) * 0.04;
-    } else {
-      this.knockerGroup.visible = false;
-    }
+    // Legacy arcade window knocker stays hidden in Phase 05 Story Mode (replaced by EntitySystem)
+    this.knockerGroup.visible = false;
 
-    // Smooth atmospheric lighting & fog blending across all 11 miles + Final Stretch
+    // Smooth atmospheric lighting & fog blending across all 11 miles + Final Stretch + StoryVisualEffects
     const atmLerp = dt <= 0 ? 1 : 1 - Math.exp(-2.8 * Math.max(0.001, dt));
     if (phase04) {
       const env = phase04.blendedEnv;
@@ -932,19 +1172,34 @@ export class ElevenMilesScene {
       _targetHemiGround.setHex(env.hemiGroundHex);
       _targetMoonColor.setHex(env.moonColorHex);
 
+      if (storyVis && storyVis.fogColorBlend > 0.01) {
+        _storyTintColor.setHex(storyVis.fogColorTintHex);
+        _targetFogColor.lerp(_storyTintColor, storyVis.fogColorBlend);
+        _targetSkyColor.lerp(_storyTintColor, storyVis.fogColorBlend * 0.85);
+      }
+
+      if (storyVis && storyVis.redClimaxIntensity > 0.02) {
+        _storyTintColor.setHex(0x6e1019);
+        _targetHemiSky.lerp(_storyTintColor, storyVis.redClimaxIntensity * 0.72);
+        _targetMoonColor.lerp(_storyTintColor, storyVis.redClimaxIntensity * 0.8);
+      }
+
       this.fog.color.lerp(_targetFogColor, atmLerp);
       if (this.scene.background instanceof THREE.Color) {
         this.scene.background.lerp(_targetSkyColor, atmLerp);
       }
-      this.currentFogDensity += (env.fogDensity - this.currentFogDensity) * atmLerp;
+      const targetFogDensity = env.fogDensity * (storyVis ? storyVis.fogDensityMult : 1);
+      this.currentFogDensity += (targetFogDensity - this.currentFogDensity) * atmLerp;
       this.fog.density = this.currentFogDensity;
 
       this.hemiLight.color.lerp(_targetHemiSky, atmLerp);
       this.hemiLight.groundColor.lerp(_targetHemiGround, atmLerp);
-      this.hemiLight.intensity += (env.hemiIntensity - this.hemiLight.intensity) * atmLerp;
+      const targetHemi = env.hemiIntensity * (storyVis ? storyVis.ambientLightMult : 1);
+      this.hemiLight.intensity += (targetHemi - this.hemiLight.intensity) * atmLerp;
 
       this.moonLight.color.lerp(_targetMoonColor, atmLerp);
-      this.moonLight.intensity += (env.moonIntensity - this.moonLight.intensity) * atmLerp;
+      const targetMoon = env.moonIntensity * (storyVis ? storyVis.moonLightMult : 1);
+      this.moonLight.intensity += (targetMoon - this.moonLight.intensity) * atmLerp;
       this.moonTarget.position.set(carRenderX, carRenderY, carRenderZ);
       this.moonLight.position.set(carRenderX - 32, carRenderY + 46, carRenderZ - 26);
       this.moonTarget.updateMatrixWorld();
@@ -961,7 +1216,23 @@ export class ElevenMilesScene {
         env.mileIndex,
         env.emberParticleMix,
       );
-      this.syncHazards(state, this.idleTime, phase04.route, phase04.routeS, origin);
+
+      // Sync modular Phase 05 Atmospheric EntitySystem (cleanly clears legacy hazards when StoryDirector runs)
+      if (phase05) {
+        this.entitySystem.sync({
+          directives: phase05.entities,
+          visualEffects: phase05.visualEffects,
+          route: phase04.route,
+          routeS: phase04.routeS,
+          renderOrigin: origin,
+          timeS: this.idleTime,
+        });
+        if (this.hazardMap.size > 0) {
+          this.clearLegacyHazards();
+        }
+      } else {
+        this.syncHazards(state, this.idleTime, phase04.route, phase04.routeS, origin);
+      }
     } else {
       const cfg = getMileConfig(state.currentMile);
       _targetFogColor.set(cfg.fogColor);
@@ -974,7 +1245,40 @@ export class ElevenMilesScene {
       this.fog.density = this.currentFogDensity;
     }
 
-    this.renderer.render(this.scene, this.camera);
+    // Preset-scaled interior rearview mirror pass (Medium 15Hz / High 24Hz on GPU, fallback on Low/software GL)
+    this.updateRearviewMirrorPass(dt);
+
+    // Render scene cleanly through modular WebGL VHS pipeline (direct bypass when VHS OFF)
+    const spec = getGraphicsPresetSpec(this.activeQuality);
+    this.vhsPipeline.render(this.scene, this.camera, dt, {
+      vhsEnabled: phase06 ? phase06.vhsEnabled : false,
+      vhsIntensity: phase06 ? phase06.vhsIntensity : 0,
+      vhsConfig: phase06?.vhsConfig ?? DEFAULT_VHS_EFFECT_CONFIG,
+      reducedEffects: phase06 ? phase06.reducedEffects : false,
+      storyDisturbance: storyVis ? storyVis.vhsDisturbance : 0,
+      redClimax: storyVis ? storyVis.redClimaxIntensity : 0,
+      qualityMode: this.isSoftwareGl ? 'lite' : spec.vhsShaderQuality,
+    });
+
+    this.lastDrawCalls = this.renderer.info.render.calls;
+    this.lastRenderedTriangles = this.renderer.info.render.triangles;
+  }
+
+  private clearLegacyHazards(): void {
+    for (const [id, vis] of this.hazardMap.entries()) {
+      this.scene.remove(vis.group);
+      vis.group.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.geometry.dispose();
+          if (Array.isArray(obj.material)) {
+            obj.material.forEach((m) => m.dispose());
+          } else {
+            obj.material.dispose();
+          }
+        }
+      });
+      this.hazardMap.delete(id);
+    }
   }
 
   public getSharedEnvTexture(): THREE.Texture {
@@ -1033,10 +1337,20 @@ export class ElevenMilesScene {
       this.chunkStreamer.dispose();
       this.chunkStreamer = null;
     }
+    // Detach and cleanly dispose Phase 05 EntitySystem before generic scene sweep
+    this.scene.remove(this.entitySystem.worldRoot);
+    this.vehicleAdapter.root.remove(this.entitySystem.cabinRoot);
+    this.entitySystem.dispose();
+
     // Remove inspectNightRoad before generic sweep since it borrows shared worldLibrary pine meshes
     this.inspectScene.remove(this.inspectNightRoad);
     this.worldLibrary.dispose();
 
+    this.vhsPipeline.dispose();
+    if (this.mirrorRT) {
+      this.mirrorRT.dispose();
+      this.mirrorRT = null;
+    }
     this.vehicleAdapter.dispose();
     this.textures.dispose();
     this.envRT.dispose();

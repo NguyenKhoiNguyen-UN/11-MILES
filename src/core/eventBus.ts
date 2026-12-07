@@ -6,6 +6,18 @@ export interface EngineEventMap {
   'overlay:settings': { open: boolean };
   'journey:mile_entered': { mileIndex: number; routeS: number };
   'story:event_triggered': StoryEventRecord;
+  'story:lifecycle_changed': {
+    eventId: string;
+    mileIndex: number;
+    state: string;
+    routeS: number;
+  };
+  'story:cinematic_changed': {
+    active: boolean;
+    cinematicId: string | null;
+    mileIndex: number;
+    skipped?: boolean;
+  };
   'vehicle:switch_toggled': {
     control: 'headlights' | 'heater' | 'radio' | 'doorsLocked';
     value: boolean;

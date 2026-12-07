@@ -1,6 +1,13 @@
+import type {
+  ScheduledSpatialAudioCue,
+  StoryAudioDirectives,
+} from '../story/storyDirector';
+
 export class HorrorAudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private limiterNode: DynamicsCompressorNode | null = null;
+  private sharedNoiseBuffer: AudioBuffer | null = null;
   private engineOsc: OscillatorNode | null = null;
   private engineGain: GainNode | null = null;
   private hissGain: GainNode | null = null;
@@ -33,8 +40,18 @@ export class HorrorAudioEngine {
 
       const master = ctx.createGain();
       master.gain.value = this.muted ? 0 : 0.42;
-      master.connect(ctx.destination);
+
+      // Gentle master safety limiter to prevent startling loudness spikes (Phase 05 audio discipline)
+      const limiter = ctx.createDynamicsCompressor();
+      limiter.threshold.value = -10;
+      limiter.knee.value = 12;
+      limiter.ratio.value = 6;
+      limiter.attack.value = 0.005;
+      limiter.release.value = 0.14;
+      master.connect(limiter);
+      limiter.connect(ctx.destination);
       this.masterGain = master;
+      this.limiterNode = limiter;
 
       // 1. Low car engine rumble oscillator (sawtooth through heavy lowpass)
       const engineOsc = ctx.createOscillator();
@@ -52,7 +69,7 @@ export class HorrorAudioEngine {
       this.engineOsc = engineOsc;
       this.engineGain = engineGain;
 
-      // 2. Shared procedural noise buffer for VHS hiss, road wind, radio static, and heater fan
+      // 2. Shared procedural noise buffer for VHS hiss, road wind, radio static, heater fan & spatial cues
       const bufferSize = ctx.sampleRate * 2;
       const noiseBuffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
       const data = noiseBuffer.getChannelData(0);
@@ -63,6 +80,7 @@ export class HorrorAudioEngine {
         lastOut = (lastOut + 0.04 * white) / 1.04;
         data[i] = lastOut * 2.4 + white * 0.22;
       }
+      this.sharedNoiseBuffer = noiseBuffer;
 
       // VHS tape hiss + wind bed
       const hissSrc = ctx.createBufferSource();
@@ -189,6 +207,7 @@ export class HorrorAudioEngine {
     windIntensity?: number;
     waterAmbienceMix?: number;
     emberParticleMix?: number;
+    storyAudio?: StoryAudioDirectives | null;
   }): void {
     if (!this.initialized || !this.ctx || !this.engineOsc || !this.engineGain) return;
     const now = this.ctx.currentTime;
@@ -198,8 +217,15 @@ export class HorrorAudioEngine {
       this.engineOsc.frequency.setTargetAtTime(36, now, 0.15);
       this.heaterGain?.gain.setTargetAtTime(0, now, 0.1);
       this.radioGain?.gain.setTargetAtTime(0, now, 0.1);
+      this.rainGain?.gain.setTargetAtTime(0, now, 0.15);
       return;
     }
+
+    const sa = params.storyAudio ?? null;
+    const ambMult = sa ? sa.ambienceGainMult : 1.0;
+    const hollow = sa ? sa.silenceHollowness : 0.0;
+    const storyRadioStatic = sa ? sa.radioStaticLevel : 0.0;
+    const storyRadioMotif = sa ? sa.radioMotifLevel : 0.0;
 
     const speedRatio = Math.min(1, params.speedKmh / 115);
     const ignition = params.ignitionOn ?? true;
@@ -211,17 +237,23 @@ export class HorrorAudioEngine {
 
     if (ignition && (params.engineRPM === undefined || params.engineRPM > 200)) {
       this.engineOsc.frequency.setTargetAtTime(34 + rpmNorm * 88, now, 0.06);
-      this.engineGain.gain.setTargetAtTime(0.06 + rpmNorm * 0.09 + load * 0.06, now, 0.07);
+      // Hollow silence in Mile 10 muffles cabin engine resonance slightly so negative space reads
+      const engineHollowScale = 1 - hollow * 0.35;
+      this.engineGain.gain.setTargetAtTime(
+        (0.06 + rpmNorm * 0.09 + load * 0.06) * engineHollowScale,
+        now,
+        0.07,
+      );
     } else {
       this.engineGain.gain.setTargetAtTime(0.0, now, 0.12);
     }
 
     const gravelBoost =
       params.surfaceType === 'gravel' || params.surfaceType === 'shoulder' ? 0.045 : 0;
-    const windBoost = (params.windIntensity ?? 0.3) * 0.022;
+    const windBoost = ((params.windIntensity ?? 0.3) + (sa ? sa.windGustBoost : 0)) * 0.022;
     const emberBoost = (params.emberParticleMix ?? 0) * 0.018;
     this.hissGain?.gain.setTargetAtTime(
-      0.018 + speedRatio * 0.03 + gravelBoost + windBoost + emberBoost,
+      (0.018 + speedRatio * 0.03 + gravelBoost + windBoost + emberBoost) * Math.max(0.22, ambMult),
       now,
       0.08,
     );
@@ -234,17 +266,20 @@ export class HorrorAudioEngine {
           : 0;
     this.heaterGain?.gain.setTargetAtTime(fanLevel, now, 0.12);
 
-    if (params.radioOn) {
+    const effectiveRadioOn = params.radioOn || storyRadioStatic > 0.15;
+    if (effectiveRadioOn) {
       const vol = params.radioVolume ?? 0.65;
-      const baseGain = params.radioCursed ? 0.24 : 0.11;
-      this.radioGain?.gain.setTargetAtTime(baseGain * Math.max(0.2, vol), now, 0.08);
+      const baseGain =
+        storyRadioStatic > 0.15
+          ? 0.08 + storyRadioStatic * 0.14
+          : params.radioCursed
+            ? 0.18
+            : 0.1;
+      this.radioGain?.gain.setTargetAtTime(baseGain * Math.max(0.25, vol), now, 0.08);
       if (this.radioOsc) {
-        const wobble = Math.sin(now * 5.3) * 18 + Math.cos(now * 11.7) * 7;
-        this.radioOsc.frequency.setTargetAtTime(
-          (params.radioCursed ? 178 : 240) + wobble,
-          now,
-          0.06,
-        );
+        const wobble = Math.sin(now * 4.1) * 14 + Math.cos(now * 9.3) * 5;
+        const motifTone = storyRadioMotif > 0.15 ? 220 : params.radioCursed ? 178 : 240;
+        this.radioOsc.frequency.setTargetAtTime(motifTone + wobble, now, 0.06);
       }
     } else {
       this.radioGain?.gain.setTargetAtTime(0, now, 0.06);
@@ -255,24 +290,239 @@ export class HorrorAudioEngine {
     }
 
     const waterMix = params.waterAmbienceMix ?? 0;
-    this.rainFilter?.frequency.setTargetAtTime(waterMix > 0.25 ? 620 : 1250, now, 0.25);
+    const wildlifeDamp = sa ? 1 - sa.wildlifeGap * 0.45 : 1;
+    this.rainFilter?.frequency.setTargetAtTime(
+      hollow > 0.5 ? 420 : waterMix > 0.25 ? 620 : 1250,
+      now,
+      0.25,
+    );
     this.rainGain?.gain.setTargetAtTime(
-      (params.wiperActive ? 0.026 : 0.014) + waterMix * 0.032,
+      ((params.wiperActive ? 0.026 : 0.014) + waterMix * 0.032) * ambMult * wildlifeDamp,
       now,
       0.2,
     );
     this.factoryGain?.gain.setTargetAtTime(0, now, 0.2);
 
-    // Heartbeat thump when eyes closed or low sanity
-    const stress = params.eyesClosed ? 0.85 : params.sanity < 42 ? (42 - params.sanity) / 42 : 0;
-    if (stress > 0.1) {
-      this.heartbeatAcc += params.dt * (1.1 + stress * 1.15);
+    // Subtle heartbeat only under genuine high stress (never loud or repetitive)
+    const stress = params.eyesClosed ? 0.55 : params.sanity < 36 ? (36 - params.sanity) / 36 : 0;
+    if (stress > 0.15) {
+      this.heartbeatAcc += params.dt * (0.95 + stress * 0.85);
       if (this.heartbeatAcc >= 1) {
         this.heartbeatAcc = 0;
-        this.playHeartbeat(0.18 + stress * 0.22);
+        this.playHeartbeat(0.14 + stress * 0.14);
       }
     } else {
       this.heartbeatAcc = 0;
+    }
+  }
+
+  /**
+   * Plays a spatialized, distance-attenuated, volume-limited Phase 05 story audio cue
+   * on the single master audio graph (Phase 07 spatial audio hook compatible).
+   */
+  public playSpatialStoryCue(cue: ScheduledSpatialAudioCue, listenerYawRad = 0): void {
+    if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    // Relative azimuth accounts for driver head look yaw inside cabin
+    let relAz = cue.azimuthRad - listenerYawRad;
+    while (relAz > Math.PI) relAz -= Math.PI * 2;
+    while (relAz < -Math.PI) relAz += Math.PI * 2;
+
+    const panValue = Math.max(-0.92, Math.min(0.92, Math.sin(relAz)));
+    const isRear = Math.cos(relAz) < -0.15;
+    const distAtten = 1 / (1 + Math.max(0, cue.distanceM) * 0.055);
+    const safeGain = Math.min(0.32, Math.max(0.03, cue.gain * distAtten));
+
+    const panner =
+      typeof ctx.createStereoPanner === 'function' ? ctx.createStereoPanner() : null;
+    const rearFilter = ctx.createBiquadFilter();
+    rearFilter.type = 'lowpass';
+    rearFilter.frequency.value = isRear ? 920 : 2800;
+
+    if (panner) {
+      panner.pan.setValueAtTime(panValue, now);
+      rearFilter.connect(panner);
+      panner.connect(this.masterGain);
+    } else {
+      rearFilter.connect(this.masterGain);
+    }
+
+    const playNoiseBurst = (
+      durationS: number,
+      centerHz: number,
+      q: number,
+      peakGain: number,
+      delayS = 0,
+    ) => {
+      if (!this.sharedNoiseBuffer) return;
+      const src = ctx.createBufferSource();
+      src.buffer = this.sharedNoiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(centerHz * cue.pitch, now + delayS);
+      bp.Q.value = q;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0008, now + delayS);
+      g.gain.linearRampToValueAtTime(peakGain, now + delayS + Math.min(0.18, durationS * 0.3));
+      g.gain.exponentialRampToValueAtTime(0.0008, now + delayS + durationS);
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(rearFilter);
+      src.start(now + delayS);
+      src.stop(now + delayS + durationS + 0.04);
+    };
+
+    switch (cue.kind) {
+      case 'distant_branch_rustle':
+        playNoiseBurst(0.95, 760, 1.4, safeGain * 0.85, 0);
+        playNoiseBurst(0.22, 1680, 2.6, safeGain * 0.55, 0.34);
+        break;
+
+      case 'exterior_cabin_tap':
+        [0, 0.24].forEach((offset, i) => {
+          const osc = ctx.createOscillator();
+          const g = ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime((148 - i * 16) * cue.pitch, now + offset);
+          osc.frequency.exponentialRampToValueAtTime(46, now + offset + 0.09);
+          g.gain.setValueAtTime(safeGain * 0.85, now + offset);
+          g.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.11);
+          osc.connect(g);
+          g.connect(rearFilter);
+          osc.start(now + offset);
+          osc.stop(now + offset + 0.12);
+        });
+        break;
+
+      case 'wildlife_cutoff_hush': {
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(74 * cue.pitch, now);
+        osc.frequency.exponentialRampToValueAtTime(42, now + 1.4);
+        g.gain.setValueAtTime(0.001, now);
+        g.gain.linearRampToValueAtTime(safeGain * 0.5, now + 0.35);
+        g.gain.exponentialRampToValueAtTime(0.001, now + 1.45);
+        osc.connect(g);
+        g.connect(rearFilter);
+        osc.start(now);
+        osc.stop(now + 1.5);
+        break;
+      }
+
+      case 'radio_motif_fragment': {
+        // Original melancholy October 2013 opening motif: 3 slow analog tones + soft clock ticks
+        const notes = [293.66, 261.63, 220.0]; // D4 -> C4 -> A3
+        notes.forEach((freq, idx) => {
+          const osc = ctx.createOscillator();
+          const g = ctx.createGain();
+          osc.type = 'triangle';
+          const t0 = now + idx * 0.52;
+          osc.frequency.setValueAtTime(freq * cue.pitch, t0);
+          osc.frequency.linearRampToValueAtTime(freq * cue.pitch * 0.985, t0 + 0.46);
+          g.gain.setValueAtTime(0.001, t0);
+          g.gain.linearRampToValueAtTime(safeGain * 0.72, t0 + 0.08);
+          g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.54);
+          osc.connect(g);
+          g.connect(rearFilter);
+          osc.start(t0);
+          osc.stop(t0 + 0.58);
+        });
+        playNoiseBurst(1.6, 1320, 2.1, safeGain * 0.35, 0);
+        break;
+      }
+
+      case 'rear_cabin_creak': {
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(112 * cue.pitch, now);
+        osc.frequency.exponentialRampToValueAtTime(76 * cue.pitch, now + 0.48);
+        g.gain.setValueAtTime(0.001, now);
+        g.gain.linearRampToValueAtTime(safeGain * 0.48, now + 0.08);
+        g.gain.exponentialRampToValueAtTime(0.001, now + 0.5);
+        osc.connect(g);
+        g.connect(rearFilter);
+        osc.start(now);
+        osc.stop(now + 0.54);
+        break;
+      }
+
+      case 'rear_cabin_breath':
+        playNoiseBurst(1.35, 580, 1.9, safeGain * 0.62, 0);
+        break;
+
+      case 'hvac_frost_strain':
+        playNoiseBurst(1.1, 1450, 2.4, safeGain * 0.52, 0);
+        playNoiseBurst(0.18, 2850, 4.2, safeGain * 0.38, 0.45);
+        break;
+
+      case 'electrical_power_drop': {
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(160 * cue.pitch, now);
+        osc.frequency.exponentialRampToValueAtTime(32, now + 0.85);
+        g.gain.setValueAtTime(safeGain * 0.78, now);
+        g.gain.exponentialRampToValueAtTime(0.001, now + 0.9);
+        osc.connect(g);
+        g.connect(rearFilter);
+        osc.start(now);
+        osc.stop(now + 0.95);
+        break;
+      }
+
+      case 'hollow_silence_pulse': {
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(52 * cue.pitch, now);
+        g.gain.setValueAtTime(0.001, now);
+        g.gain.linearRampToValueAtTime(safeGain * 0.58, now + 0.9);
+        g.gain.exponentialRampToValueAtTime(0.001, now + 2.4);
+        osc.connect(g);
+        g.connect(rearFilter);
+        osc.start(now);
+        osc.stop(now + 2.5);
+        break;
+      }
+
+      case 'climax_motif_resonance': {
+        // Restrained, non-harsh harmonic fifth + opening motif root
+        [110, 164.81, 220].forEach((freq, idx) => {
+          const osc = ctx.createOscillator();
+          const g = ctx.createGain();
+          osc.type = idx === 0 ? 'sine' : 'triangle';
+          osc.frequency.setValueAtTime(freq * cue.pitch, now);
+          g.gain.setValueAtTime(0.001, now);
+          g.gain.linearRampToValueAtTime(safeGain * (idx === 0 ? 0.52 : 0.32), now + 0.85);
+          g.gain.exponentialRampToValueAtTime(0.001, now + 2.8);
+          osc.connect(g);
+          g.connect(rearFilter);
+          osc.start(now);
+          osc.stop(now + 2.9);
+        });
+        break;
+      }
+
+      case 'recovery_dawn_hum': {
+        [196, 293.66].forEach((freq) => {
+          const osc = ctx.createOscillator();
+          const g = ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(freq * cue.pitch, now);
+          g.gain.setValueAtTime(0.001, now);
+          g.gain.linearRampToValueAtTime(safeGain * 0.42, now + 0.7);
+          g.gain.exponentialRampToValueAtTime(0.001, now + 2.4);
+          osc.connect(g);
+          g.connect(rearFilter);
+          osc.start(now);
+          osc.stop(now + 2.5);
+        });
+        break;
+      }
     }
   }
 
@@ -546,6 +796,8 @@ export class HorrorAudioEngine {
   }
 
   public dispose(): void {
+    this.sharedNoiseBuffer = null;
+    this.limiterNode = null;
     if (this.ctx) {
       void this.ctx.close();
       this.ctx = null;

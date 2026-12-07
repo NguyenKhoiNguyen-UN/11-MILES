@@ -30,7 +30,15 @@ export class WorldAssetLibrary {
   public readonly fenceMaterials: Record<FenceWeatheringStyle, THREE.MeshStandardMaterial>;
   public readonly fenceWireMaterial: THREE.MeshStandardMaterial;
   public readonly lakeWaterMaterial: THREE.MeshStandardMaterial;
-  public readonly lakeWaterUniforms: { uTime: { value: number }; uMoonDir: { value: THREE.Vector3 } };
+  public readonly lakeWaterUniforms: {
+    uTime: { value: number };
+    uMoonDir: { value: THREE.Vector3 };
+    uDetailLevel: { value: number };
+  };
+  public readonly envUniforms: {
+    uTime: { value: number };
+    uWindStrength: { value: number };
+  };
 
   // Composite Multi-Part Botanical & Prop Geometries (pivoted at bottom-center y=0)
   public readonly pineTrunkGeo: THREE.BufferGeometry;
@@ -61,8 +69,12 @@ export class WorldAssetLibrary {
 
   constructor(renderer?: THREE.WebGLRenderer) {
     this.maxAnisotropy = renderer ? Math.min(8, renderer.capabilities.getMaxAnisotropy()) : 1;
+    this.envUniforms = {
+      uTime: { value: 0 },
+      uWindStrength: { value: 0.35 },
+    };
 
-    // 1. Procedural PBR Textures & Materials
+    // 1. Procedural PBR Textures & Materials (sRGB albedo + linear tangent normal + linear roughness)
     this.roadMaterials = {
       damp_asphalt: this.createRoadMaterial('damp_asphalt'),
       rough_patched: this.createRoadMaterial('rough_patched'),
@@ -71,50 +83,58 @@ export class WorldAssetLibrary {
     };
 
     const gravelTex = this.createGravelTexture();
+    const gravelNormal = this.createNormalMapFromHeightTex(gravelTex.bump, 2.2);
     this.shoulderMaterial = this.trackMat(
       new THREE.MeshStandardMaterial({
         color: 0xffffff,
         map: gravelTex.color,
+        normalMap: gravelNormal,
+        normalScale: new THREE.Vector2(0.95, 0.95),
         bumpMap: gravelTex.bump,
-        bumpScale: 0.09,
-        roughness: 0.94,
+        bumpScale: 0.05,
+        roughness: 0.93,
         metalness: 0.02,
       }),
     );
+    this.injectWorldMacroVariation(this.shoulderMaterial, 'terrain', 0.14, 0.08);
 
     const floorTex = this.createForestFloorTexture();
+    const floorNormal = this.createNormalMapFromHeightTex(floorTex.bump, 2.5);
     this.terrainMaterial = this.trackMat(
       new THREE.MeshStandardMaterial({
         color: 0xffffff,
         vertexColors: true,
         map: floorTex.color,
-        bumpMap: floorTex.bump,
-        bumpScale: 0.14,
-        roughness: 0.96,
+        normalMap: floorNormal,
+        normalScale: new THREE.Vector2(1.15, 1.15),
+        roughness: 0.95,
         metalness: 0.0,
       }),
     );
+    this.injectWorldMacroVariation(this.terrainMaterial, 'terrain', 0.22, 0.1);
 
     const barkTex = this.createBarkTexture(false);
+    const barkNormal = this.createNormalMapFromHeightTex(barkTex.bump, 2.8);
     this.barkDarkMaterial = this.trackMat(
       new THREE.MeshStandardMaterial({
         color: 0xffffff,
         map: barkTex.color,
-        bumpMap: barkTex.bump,
-        bumpScale: 0.12,
-        roughness: 0.94,
+        normalMap: barkNormal,
+        normalScale: new THREE.Vector2(1.25, 1.25),
+        roughness: 0.93,
         metalness: 0.02,
       }),
     );
 
     const birchTex = this.createBarkTexture(true);
+    const birchNormal = this.createNormalMapFromHeightTex(birchTex.bump, 1.9);
     this.barkBirchMaterial = this.trackMat(
       new THREE.MeshStandardMaterial({
         color: 0xffffff,
         map: birchTex.color,
-        bumpMap: birchTex.bump,
-        bumpScale: 0.08,
-        roughness: 0.86,
+        normalMap: birchNormal,
+        normalScale: new THREE.Vector2(0.95, 0.95),
+        roughness: 0.84,
         metalness: 0.02,
       }),
     );
@@ -123,8 +143,8 @@ export class WorldAssetLibrary {
       new THREE.MeshStandardMaterial({
         color: 0x3b322d,
         map: barkTex.color,
-        bumpMap: barkTex.bump,
-        bumpScale: 0.14,
+        normalMap: barkNormal,
+        normalScale: new THREE.Vector2(1.3, 1.3),
         roughness: 0.96,
         metalness: 0.03,
       }),
@@ -136,10 +156,11 @@ export class WorldAssetLibrary {
         color: 0xffffff,
         map: needleTex,
         roughness: 0.86,
-        metalness: 0.02,
+        metalness: 0.01,
         side: THREE.DoubleSide,
       }),
     );
+    this.injectFoliageWindSway(this.foliageConiferMaterial, 0.085, 0.95);
 
     const leafTex = this.createFoliageTexture('birch');
     this.foliageBirchMaterial = this.trackMat(
@@ -147,10 +168,11 @@ export class WorldAssetLibrary {
         color: 0xffffff,
         map: leafTex,
         roughness: 0.82,
-        metalness: 0.02,
+        metalness: 0.01,
         side: THREE.DoubleSide,
       }),
     );
+    this.injectFoliageWindSway(this.foliageBirchMaterial, 0.11, 1.15);
 
     this.undergrowthMaterial = this.trackMat(
       new THREE.MeshStandardMaterial({
@@ -161,15 +183,17 @@ export class WorldAssetLibrary {
         side: THREE.DoubleSide,
       }),
     );
+    this.injectFoliageWindSway(this.undergrowthMaterial, 0.06, 1.55);
 
     const rockTex = this.createRockTexture();
+    const rockNormal = this.createNormalMapFromHeightTex(rockTex.bump, 3.0);
     this.rockMaterial = this.trackMat(
       new THREE.MeshStandardMaterial({
         color: 0xffffff,
         map: rockTex.color,
-        bumpMap: rockTex.bump,
-        bumpScale: 0.14,
-        roughness: 0.9,
+        normalMap: rockNormal,
+        normalScale: new THREE.Vector2(1.3, 1.3),
+        roughness: 0.88,
         metalness: 0.04,
       }),
     );
@@ -183,44 +207,45 @@ export class WorldAssetLibrary {
     );
 
     const fenceWoodTex = this.createWeatheredWoodTexture();
+    const fenceWoodNormal = this.createNormalMapFromHeightTex(fenceWoodTex.bump, 2.2);
     this.fenceMaterials = {
       weathered_timber: this.trackMat(
         new THREE.MeshStandardMaterial({
-          color: 0xc2b6a4,
+          color: 0xb6a895,
           map: fenceWoodTex.color,
-          bumpMap: fenceWoodTex.bump,
-          bumpScale: 0.1,
+          normalMap: fenceWoodNormal,
+          normalScale: new THREE.Vector2(1.05, 1.05),
           roughness: 0.9,
-          metalness: 0.04,
+          metalness: 0.03,
         }),
       ),
       mossy_post_rail: this.trackMat(
         new THREE.MeshStandardMaterial({
-          color: 0x9aa48e,
+          color: 0x909a84,
           map: fenceWoodTex.color,
-          bumpMap: fenceWoodTex.bump,
-          bumpScale: 0.11,
+          normalMap: fenceWoodNormal,
+          normalScale: new THREE.Vector2(1.1, 1.1),
           roughness: 0.92,
           metalness: 0.03,
         }),
       ),
       charred_post: this.trackMat(
         new THREE.MeshStandardMaterial({
-          color: 0x5c4f48,
+          color: 0x564942,
           map: fenceWoodTex.color,
-          bumpMap: fenceWoodTex.bump,
-          bumpScale: 0.12,
+          normalMap: fenceWoodNormal,
+          normalScale: new THREE.Vector2(1.2, 1.2),
           roughness: 0.95,
           metalness: 0.04,
         }),
       ),
       lake_guardrail: this.trackMat(
         new THREE.MeshStandardMaterial({
-          color: 0xbac4cc,
+          color: 0xb0bac2,
           map: fenceWoodTex.color,
-          bumpMap: fenceWoodTex.bump,
-          bumpScale: 0.08,
-          roughness: 0.84,
+          normalMap: fenceWoodNormal,
+          normalScale: new THREE.Vector2(0.9, 0.9),
+          roughness: 0.82,
           metalness: 0.08,
         }),
       ),
@@ -236,7 +261,8 @@ export class WorldAssetLibrary {
 
     this.lakeWaterUniforms = {
       uTime: { value: 0 },
-      uMoonDir: { value: new THREE.Vector3(-0.72, 0.34, -0.6).normalize() },
+      uMoonDir: { value: new THREE.Vector3(-0.76, 0.28, -0.58).normalize() },
+      uDetailLevel: { value: 2 },
     };
     this.lakeWaterMaterial = this.createMoonlitLakeMaterial();
 
@@ -305,9 +331,168 @@ export class WorldAssetLibrary {
     tex.wrapT = THREE.RepeatWrapping;
     tex.repeat.set(repeatX, repeatY);
     tex.anisotropy = this.maxAnisotropy;
-    if (isColor) tex.colorSpace = THREE.SRGBColorSpace;
+    tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
     tex.needsUpdate = true;
     return this.trackTex(tex);
+  }
+
+  /**
+   * Synthesizes a linear tangent-space Normal Map (NoColorSpace) from a grayscale height CanvasTexture
+   * via wrap-seamless Sobel filtering so bark, asphalt, soil, rock, and wood catch oblique headlight relief.
+   */
+  private createNormalMapFromHeightTex(
+    heightTex: THREE.Texture | null,
+    strength = 2.4,
+  ): THREE.CanvasTexture | null {
+    if (!heightTex || typeof document === 'undefined') return null;
+    const srcCanvas = heightTex.image as HTMLCanvasElement | undefined;
+    if (!srcCanvas || typeof srcCanvas.getContext !== 'function') return null;
+    const w = srcCanvas.width;
+    const h = srcCanvas.height;
+    const srcCtx = srcCanvas.getContext('2d');
+    if (!srcCtx) return null;
+    const srcData = srcCtx.getImageData(0, 0, w, h).data;
+
+    const dst = document.createElement('canvas');
+    dst.width = w;
+    dst.height = h;
+    const dstCtx = dst.getContext('2d');
+    if (!dstCtx) return null;
+    const outImg = dstCtx.createImageData(w, h);
+    const out = outImg.data;
+
+    const sample = (x: number, y: number): number => {
+      const wx = ((x % w) + w) % w;
+      const wy = ((y % h) + h) % h;
+      return srcData[(wy * w + wx) * 4] / 255;
+    };
+
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const tl = sample(x - 1, y - 1);
+        const t = sample(x, y - 1);
+        const tr = sample(x + 1, y - 1);
+        const l = sample(x - 1, y);
+        const r = sample(x + 1, y);
+        const bl = sample(x - 1, y + 1);
+        const b = sample(x, y + 1);
+        const br = sample(x + 1, y + 1);
+
+        const dx = (tr + 2 * r + br - (tl + 2 * l + bl)) * strength;
+        const dy = (bl + 2 * b + br - (tl + 2 * t + tr)) * strength;
+        const dz = 1.0;
+        const invLen = 1 / Math.hypot(dx, dy, dz);
+
+        const idx = (y * w + x) * 4;
+        out[idx] = Math.round((-dx * invLen * 0.5 + 0.5) * 255);
+        out[idx + 1] = Math.round((-dy * invLen * 0.5 + 0.5) * 255);
+        out[idx + 2] = Math.round((dz * invLen * 0.5 + 0.5) * 255);
+        out[idx + 3] = 255;
+      }
+    }
+
+    dstCtx.putImageData(outImg, 0, 0);
+    return this.finalizeTex(dst, false, heightTex.repeat.x, heightTex.repeat.y);
+  }
+
+  /**
+   * Injects world-space low-frequency anti-tiling macro variation (moisture puddles on asphalt,
+   * mossy humus breakup on forest floor) without increasing draw calls or geometry count (§10-§12).
+   */
+  private injectWorldMacroVariation(
+    mat: THREE.MeshStandardMaterial,
+    mode: 'road' | 'terrain',
+    albedoVar = 0.16,
+    puddleStrength = 0.35,
+  ): void {
+    mat.customProgramCacheKey = () => `p06_world_macro_${mode}_${albedoVar.toFixed(2)}_${puddleStrength.toFixed(2)}`;
+    mat.onBeforeCompile = (shader) => {
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          varying vec3 vMacroWorldPos;`,
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+          vMacroWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`,
+        );
+
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          varying vec3 vMacroWorldPos;
+          float p06MacroNoise(vec2 p) {
+            float n = sin(p.x * 0.11 + cos(p.y * 0.09)) * 0.5 + 0.5;
+            float n2 = sin(p.x * 0.27 - p.y * 0.23 + 1.7) * 0.5 + 0.5;
+            float n3 = cos(p.x * 0.055 + p.y * 0.068 - 0.8) * 0.5 + 0.5;
+            return n * 0.48 + n2 * 0.32 + n3 * 0.20;
+          }`,
+        )
+        .replace(
+          '#include <color_fragment>',
+          `#include <color_fragment>
+          float macroN = p06MacroNoise(vMacroWorldPos.xz);
+          float macroMod = mix(${(1 - albedoVar).toFixed(3)}, ${(1 + albedoVar * 0.7).toFixed(3)}, macroN);
+          diffuseColor.rgb *= macroMod;
+          ${
+            mode === 'road'
+              ? `float puddleMask = smoothstep(0.58, 0.82, macroN);
+                 diffuseColor.rgb *= mix(1.0, 0.72, puddleMask * ${puddleStrength.toFixed(3)});`
+              : `float leafPatch = smoothstep(0.62, 0.86, p06MacroNoise(vMacroWorldPos.xz * 1.45 + vec2(17.0, -9.0)));
+                 diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.12, 0.96, 0.78), leafPatch * 0.35);`
+          }`,
+        )
+        .replace(
+          '#include <roughnessmap_fragment>',
+          `#include <roughnessmap_fragment>
+          ${
+            mode === 'road'
+              ? `float macroWet = smoothstep(0.54, 0.80, p06MacroNoise(vMacroWorldPos.xz));
+                 roughnessFactor = clamp(mix(roughnessFactor, 0.18, macroWet * ${puddleStrength.toFixed(3)}), 0.14, 0.98);`
+              : `float macroDamp = p06MacroNoise(vMacroWorldPos.xz * 0.8);
+                 roughnessFactor = clamp(roughnessFactor - macroDamp * ${puddleStrength.toFixed(3)}, 0.72, 0.99);`
+          }`,
+        );
+    };
+  }
+
+  /**
+   * Injects subtle, coherent nocturnal wind sway into conifer boughs, birch crowns, and forest ferns (§14).
+   */
+  private injectFoliageWindSway(
+    mat: THREE.MeshStandardMaterial,
+    amplitude = 0.08,
+    speed = 1.0,
+  ): void {
+    mat.customProgramCacheKey = () => `p06_foliage_sway_${amplitude.toFixed(3)}_${speed.toFixed(2)}`;
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uEnvTime = this.envUniforms.uTime;
+      shader.uniforms.uWindStrength = this.envUniforms.uWindStrength;
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          uniform float uEnvTime;
+          uniform float uWindStrength;`,
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+          float swayH = clamp(position.y * 0.16, 0.0, 1.4);
+          #ifdef USE_INSTANCING
+            vec3 instOrigin = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
+            float swayPhase = instOrigin.x * 0.27 + instOrigin.z * 0.31;
+          #else
+            float swayPhase = position.x * 0.4 + position.z * 0.4;
+          #endif
+          float gust = sin(uEnvTime * ${speed.toFixed(2)} + swayPhase) * 0.65 + sin(uEnvTime * ${(speed * 1.9).toFixed(2)} + swayPhase * 1.7) * 0.35;
+          transformed.x += gust * swayH * ${amplitude.toFixed(4)} * (0.45 + uWindStrength);
+          transformed.z += cos(uEnvTime * ${(speed * 0.85).toFixed(2)} + swayPhase) * swayH * ${(amplitude * 0.55).toFixed(4)} * (0.45 + uWindStrength);`,
+        );
+    };
   }
 
   private createRoadMaterial(style: RoadSurfaceStyle): THREE.MeshStandardMaterial {
@@ -457,17 +642,25 @@ export class WorldAssetLibrary {
 
     const colorMap = this.finalizeTex(c, true, 1, 1);
     const bumpMap = this.finalizeTex(bc, false, 1, 1);
+    const normalMap = this.createNormalMapFromHeightTex(bumpMap, style === 'rough_patched' ? 2.6 : 1.9);
 
-    return this.trackMat(
+    const mat = this.trackMat(
       new THREE.MeshStandardMaterial({
         color: 0xffffff,
         map: colorMap,
-        bumpMap,
-        bumpScale: style === 'rough_patched' ? 0.14 : 0.08,
-        roughness: style === 'damp_asphalt' ? 0.54 : style === 'ash_asphalt' ? 0.88 : 0.76,
-        metalness: style === 'damp_asphalt' ? 0.12 : 0.04,
+        normalMap,
+        normalScale: new THREE.Vector2(
+          style === 'rough_patched' ? 1.15 : 0.85,
+          style === 'rough_patched' ? 1.15 : 0.85,
+        ),
+        roughness: style === 'damp_asphalt' ? 0.56 : style === 'ash_asphalt' ? 0.86 : 0.74,
+        metalness: style === 'damp_asphalt' ? 0.08 : 0.03,
       }),
     );
+    const puddleAmt =
+      style === 'damp_asphalt' ? 0.62 : style === 'cracked_asphalt' ? 0.38 : style === 'rough_patched' ? 0.28 : 0.14;
+    this.injectWorldMacroVariation(mat, 'road', 0.15, puddleAmt);
+    return mat;
   }
 
   private createGravelTexture(): { color: THREE.Texture | null; bump: THREE.Texture | null } {
@@ -761,38 +954,45 @@ export class WorldAssetLibrary {
   }
 
   /**
-   * Lightweight PBR Moonlit Lake Water Material with subtle animated ripples &
-   * silver-cyan moonlight reflection glint path (no expensive planar/cube render targets).
+   * Overhauled Mile 5 Moonlit Lake Water Material (Phase 06 §16):
+   * - Multi-octave animated normal ripples (scalable via uDetailLevel for Low/Medium/High)
+   * - Realistic deep nocturnal lake absorption + soft shoreline feathering
+   * - Schlick Fresnel grazing night-sky & pine-silhouette reflection approximation
+   * - Crisp, non-banded silver-blue moonlight specular shimmer path (no multi-pass world re-render).
    */
   private createMoonlitLakeMaterial(): THREE.MeshStandardMaterial {
     const mat = new THREE.MeshStandardMaterial({
-      color: 0x0e2a36,
-      emissive: 0x071d28,
-      emissiveIntensity: 0.45,
-      roughness: 0.14,
-      metalness: 0.55,
+      color: 0x07151f,
+      emissive: 0x041018,
+      emissiveIntensity: 0.32,
+      roughness: 0.11,
+      metalness: 0.32,
       transparent: true,
       opacity: 0.94,
     });
 
+    mat.customProgramCacheKey = () => 'p06_moonlit_lake_v2';
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uTime = this.lakeWaterUniforms.uTime;
       shader.uniforms.uMoonDir = this.lakeWaterUniforms.uMoonDir;
+      shader.uniforms.uDetailLevel = this.lakeWaterUniforms.uDetailLevel;
 
       shader.vertexShader = shader.vertexShader
         .replace(
           '#include <common>',
           `#include <common>
           uniform float uTime;
-          varying vec3 vWaterWorldPos;`,
+          varying vec3 vWaterWorldPos;
+          varying vec2 vWaterUv;`,
         )
         .replace(
           '#include <begin_vertex>',
           `#include <begin_vertex>
+          vWaterUv = uv;
           vec4 wpInit = modelMatrix * vec4(transformed, 1.0);
-          float w1 = sin(wpInit.x * 0.22 + uTime * 0.95) * cos(wpInit.z * 0.17 - uTime * 0.68);
-          float w2 = sin((wpInit.x * 0.48 - wpInit.z * 0.36) + uTime * 1.45);
-          transformed.y += (w1 * 0.055 + w2 * 0.025);
+          float w1 = sin(wpInit.x * 0.19 + wpInit.z * 0.13 + uTime * 0.85);
+          float w2 = cos(wpInit.x * 0.31 - wpInit.z * 0.27 - uTime * 1.15);
+          transformed.y += (w1 * 0.036 + w2 * 0.018);
           vWaterWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`,
         );
 
@@ -802,28 +1002,64 @@ export class WorldAssetLibrary {
           `#include <common>
           uniform float uTime;
           uniform vec3 uMoonDir;
-          varying vec3 vWaterWorldPos;`,
+          uniform float uDetailLevel;
+          varying vec3 vWaterWorldPos;
+          varying vec2 vWaterUv;`,
         )
         .replace(
           '#include <emissivemap_fragment>',
           `#include <emissivemap_fragment>
           vec3 viewDirW = normalize(cameraPosition - vWaterWorldPos);
-          float r1 = sin(vWaterWorldPos.x * 0.85 + uTime * 1.35) * cos(vWaterWorldPos.z * 0.62 - uTime * 0.95);
-          float r2 = sin(vWaterWorldPos.x * 1.9 - vWaterWorldPos.z * 1.35 + uTime * 2.1);
-          vec3 nPerturb = normalize(vec3((r1 + r2 * 0.5) * 0.09, 1.0, (r1 - r2 * 0.5) * 0.09));
-          vec3 halfVec = normalize(uMoonDir + viewDirW);
-          float moonSpec = pow(max(dot(nPerturb, halfVec), 0.0), 42.0);
-          float fresnel = pow(1.0 - max(dot(nPerturb, viewDirW), 0.0), 3.0);
-          vec3 moonTint = vec3(0.45, 0.72, 0.88);
-          totalEmissiveRadiance += moonTint * (moonSpec * 1.15 + fresnel * 0.28);`,
+          vec2 p = vWaterWorldPos.xz;
+          // Multi-octave organic capillary & swell normals (diagonal axes eliminate horizontal banding)
+          float a1 = p.x * 0.55 + p.y * 0.42 + uTime * 0.92;
+          float a2 = -p.x * 0.88 + p.y * 0.71 - uTime * 1.24;
+          vec2 grad = vec2(cos(a1) * 0.55 - cos(a2) * 0.65, cos(a1) * 0.42 + cos(a2) * 0.52) * 0.048;
+          if (uDetailLevel > 0.5) {
+            float a3 = p.x * 1.95 - p.y * 1.48 + uTime * 1.75;
+            float a4 = p.x * 1.32 + p.y * 2.25 - uTime * 1.52;
+            grad += vec2(cos(a3) * 0.9 + cos(a4) * 0.6, -cos(a3) * 0.7 + cos(a4) * 1.0) * 0.028;
+          }
+          if (uDetailLevel > 1.5) {
+            float a5 = p.x * 3.8 + p.y * 2.9 + uTime * 2.35;
+            grad += vec2(cos(a5), sin(a5)) * 0.016;
+          }
+          vec3 nWater = normalize(vec3(-grad.x, 1.0, -grad.y));
+          float NdotV = max(dot(nWater, viewDirW), 0.001);
+          float fresnel = 0.04 + 0.96 * pow(1.0 - NdotV, 4.2);
+
+          // Grazing reflection blends deep nocturnal sky + subtle far-shore pine darkness
+          vec3 skyRefl = vec3(0.11, 0.20, 0.28);
+          vec3 deepWater = vec3(0.025, 0.065, 0.095);
+          vec3 waterCol = mix(deepWater, skyRefl, fresnel * 0.78);
+
+          // Crisp broken moonlight glitter path across ripples (clamped to never blow out white)
+          vec3 halfVec = normalize(normalize(uMoonDir) + viewDirW);
+          float specBroad = pow(max(dot(nWater, halfVec), 0.0), 28.0) * 0.24;
+          float specSharp = pow(max(dot(nWater, halfVec), 0.0), 140.0) * 0.78;
+          vec3 moonColor = vec3(0.62, 0.78, 0.92);
+
+          // Soft shoreline shallow tint & smooth edge alpha feather
+          float shoreFrac = smoothstep(7.2, 8.0, vWaterUv.x);
+          vec3 shoreTint = vec3(0.06, 0.11, 0.13);
+          waterCol = mix(waterCol, shoreTint, shoreFrac * 0.55);
+
+          totalEmissiveRadiance += waterCol + moonColor * (specBroad + specSharp);
+          diffuseColor.a *= (1.0 - shoreFrac * 0.45);`,
         );
     };
 
     return this.trackMat(mat);
   }
 
-  public updateWaterTime(elapsedS: number): void {
+  public setLakeDetailLevel(level: 'simple' | 'standard' | 'high'): void {
+    this.lakeWaterUniforms.uDetailLevel.value = level === 'simple' ? 0 : level === 'standard' ? 1 : 2;
+  }
+
+  public updateWaterTime(elapsedS: number, windStrength = 0.35): void {
     this.lakeWaterUniforms.uTime.value = elapsedS;
+    this.envUniforms.uTime.value = elapsedS;
+    this.envUniforms.uWindStrength.value = Math.max(0.05, Math.min(1.2, windStrength));
   }
 
   // ---------------------------------------------------------------------------

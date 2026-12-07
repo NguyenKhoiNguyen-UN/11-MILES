@@ -3,6 +3,12 @@ import { HorrorAudioEngine } from '../game/audio';
 import { getMileConfig } from '../game/miles';
 import { ElevenMilesScene } from '../game/scene3d';
 import {
+  DEFAULT_VHS_EFFECT_CONFIG,
+  normalizeGraphicsQuality,
+  type GraphicsQualityPreset,
+  type VhsEffectConfig,
+} from '../rendering/graphicsPresets';
+import {
   createInitialState,
   extractHudSnapshot,
   startNewRun,
@@ -29,6 +35,12 @@ import {
   purchaseFuel,
   type PreparationState,
 } from '../story/preparationState';
+import {
+  StoryDirector,
+  type StoryDirectorFrame,
+  type StoryVisualEffects,
+} from '../story/storyDirector';
+import { getStoryProfileByMile } from '../story/storyProfiles';
 import {
   createInitialCockpitState,
   enforcePostDeparturePanelLocks,
@@ -117,6 +129,12 @@ export interface Phase02UiSnapshot {
   vehicleGear: number;
   tripMiles: number;
   fuelL: number;
+  storyVisual: StoryVisualEffects | null;
+  storyCinematicActive: boolean;
+  storyCinematicId: string | null;
+  storyCinematicProgress: number;
+  storyCinematicSubtitle: { en: string; vi: string } | null;
+  storyDrivingLocked: boolean;
 }
 
 export interface BootOptions {
@@ -127,11 +145,13 @@ export interface BootOptions {
   freezeOpening?: boolean;
   inCar?: boolean;
   vhsOverride?: boolean | null;
+  reducedEffects?: boolean | null;
+  skipVisionLoss?: boolean | null;
   inspectCam?: VehicleCameraPresetId | null;
   inspectLighting?: 'neutral' | 'night' | null;
   inspectDiag?: boolean;
   initialRouteS?: number | null;
-  graphicsQuality?: 'high' | 'low' | null;
+  graphicsQuality?: GraphicsQualityPreset | null;
 }
 
 export interface EngineFacadeCallbacks {
@@ -156,6 +176,7 @@ export class GameEngineFacade {
   public readonly random: RandomStreams;
   public readonly assets: AssetManager;
   public readonly input: InputRouter;
+  public readonly storyDirector: StoryDirector;
 
   private readonly callbacks: EngineFacadeCallbacks;
   private readonly audio: HorrorAudioEngine;
@@ -203,6 +224,9 @@ export class GameEngineFacade {
   private currentChunkIndex = 0;
   private currentLateralOffsetM = 1.25;
 
+  // Phase 05 Advanced Story Director frame cache
+  private storyFrame: StoryDirectorFrame | null = null;
+
   private hudThrottleAcc = 0;
   private disposed = false;
   private readonly unsubscribers: Array<() => void> = [];
@@ -224,6 +248,7 @@ export class GameEngineFacade {
     this.ledger = new StoryEventLedger();
     this.random = new RandomStreams(worldSeed);
     this.assets = new AssetManager();
+    this.storyDirector = new StoryDirector(this.ledger, this.random, this.bus);
 
     // Generate authoritative 1:1 SI scale (18,702.784 m, 93 chunks) procedural route for this seed
     this.worldRoute = new ProceduralWorldRoute(worldSeed);
@@ -251,6 +276,11 @@ export class GameEngineFacade {
     this.audio.setMuted(this.prefs.settings.muted);
     this.scene3d = new ElevenMilesScene(mountEl);
     this.scene3d.attachWorldRoute(this.worldRoute, this.session.settings.graphicsQuality, 0);
+    this.scene3d.setGraphicsQuality(this.session.settings.graphicsQuality);
+    this.scene3d.setAdaptiveResolution(
+      this.session.settings.adaptiveResolution ?? true,
+      this.session.settings.manualRenderScale ?? 1.0,
+    );
 
     const aspect =
       (mountEl.clientWidth || window.innerWidth) /
@@ -269,6 +299,7 @@ export class GameEngineFacade {
       getControlLocks: () => this.vehicle.controlLocks,
       isMenuState: () => this.stateMachine.getState() === 'MENU',
       isOpeningState: () => this.stateMachine.getState() === 'OPENING',
+      isCinematicState: () => this.stateMachine.getState() === 'STORY_CINEMATIC',
       isPaused: () => this.stateMachine.isPaused(),
       onAction: (action) => this.handleOneShotAction(action),
       onCabinCanvasClick: (ndcX, ndcY) => this.handleCockpitCanvasClick(ndcX, ndcY),
@@ -460,7 +491,19 @@ export class GameEngineFacade {
       this.session.settings.vhsEnabled = opts.vhsOverride;
       this.prefs.settings.vhsEnabled = opts.vhsOverride;
     }
-    if (opts.graphicsQuality === 'high' || opts.graphicsQuality === 'low') {
+    if (opts.reducedEffects !== undefined && opts.reducedEffects !== null) {
+      this.session.settings.reducedEffects = opts.reducedEffects;
+      this.prefs.settings.reducedEffects = opts.reducedEffects;
+    }
+    if (opts.skipVisionLoss !== undefined && opts.skipVisionLoss !== null) {
+      this.session.settings.skipVisionLossSequences = opts.skipVisionLoss;
+      this.prefs.settings.skipVisionLossSequences = opts.skipVisionLoss;
+    }
+    if (
+      opts.graphicsQuality === 'low' ||
+      opts.graphicsQuality === 'medium' ||
+      opts.graphicsQuality === 'high'
+    ) {
       this.session.settings.graphicsQuality = opts.graphicsQuality;
       this.prefs.settings.graphicsQuality = opts.graphicsQuality;
       this.scene3d.setGraphicsQuality(opts.graphicsQuality);
@@ -557,6 +600,9 @@ export class GameEngineFacade {
     this.vehicleInspect = null;
     this.random.reset(this.session.worldSeed);
     this.ledger.reset();
+    this.storyDirector.reset();
+    this.storyFrame = null;
+    this.scene3d.clearStoryEntities();
     this.input.clearHeld();
     this.loop.resetAccumulator();
     this.resetPhase02State();
@@ -597,6 +643,9 @@ export class GameEngineFacade {
     this.vehicleInspect = null;
     this.random.reset(this.session.worldSeed);
     this.ledger.reset();
+    this.storyDirector.reset();
+    this.storyFrame = null;
+    this.scene3d.clearStoryEntities();
     this.input.clearHeld();
     this.loop.resetAccumulator();
 
@@ -673,6 +722,14 @@ export class GameEngineFacade {
 
     this.journey.mileIndex = 1;
     this.ledger.triggerOnce('evt_m01_chill_onset', 1, 0, 0, this.bus);
+    this.storyFrame = this.storyDirector.step({
+      routeS: 0,
+      maxRouteS: 0,
+      elapsedActiveS: 0,
+      dt: 0,
+      reducedEffects: this.session.settings.reducedEffects,
+      skipVisionLossSequences: this.session.settings.skipVisionLossSequences,
+    });
     this.syncVehicleFromPhysics();
 
     this.stateMachine.setPaused(false);
@@ -701,6 +758,9 @@ export class GameEngineFacade {
     this.input.clearHeld();
     this.loop.resetAccumulator();
     this.ledger.reset();
+    this.storyDirector.reset();
+    this.storyFrame = null;
+    this.scene3d.clearStoryEntities();
     this.resetPhase02State();
     const fresh = createInitialState(wishText);
     Object.assign(this.sim, fresh);
@@ -724,17 +784,56 @@ export class GameEngineFacade {
   }
 
   public updateSettings(patch: Partial<AccessibilitySettings>): void {
-    this.prefs.settings = { ...this.prefs.settings, ...patch };
-    this.session.settings = { ...this.prefs.settings };
+    const mergedVhsConfig: VhsEffectConfig = {
+      ...DEFAULT_VHS_EFFECT_CONFIG,
+      ...(this.prefs.settings.vhsConfig ?? {}),
+      ...(patch.vhsConfig ?? {}),
+    };
+    const nextQuality =
+      patch.graphicsQuality !== undefined
+        ? normalizeGraphicsQuality(patch.graphicsQuality)
+        : this.prefs.settings.graphicsQuality;
+
+    this.prefs.settings = {
+      ...this.prefs.settings,
+      ...patch,
+      graphicsQuality: nextQuality,
+      vhsConfig: mergedVhsConfig,
+    };
+    this.session.settings = {
+      ...this.prefs.settings,
+      vhsConfig: { ...mergedVhsConfig },
+    };
+
     if (patch.muted !== undefined) {
       this.audio.setMuted(patch.muted);
       this.callbacks.onMutedChange(patch.muted);
     }
     if (patch.graphicsQuality !== undefined) {
-      this.scene3d.setGraphicsQuality(patch.graphicsQuality);
+      this.scene3d.setGraphicsQuality(nextQuality);
+    }
+    if (patch.adaptiveResolution !== undefined || patch.manualRenderScale !== undefined) {
+      this.scene3d.setAdaptiveResolution(
+        this.session.settings.adaptiveResolution ?? true,
+        this.session.settings.manualRenderScale ?? 1.0,
+      );
     }
     saveUserPrefs(this.prefs);
     this.pushAllSnapshotsNow();
+  }
+
+  public debugSetGraphicsQuality(quality: GraphicsQualityPreset): void {
+    this.updateSettings({ graphicsQuality: normalizeGraphicsQuality(quality) });
+  }
+
+  public debugSetVhsConfig(patch: Partial<VhsEffectConfig>): void {
+    this.updateSettings({
+      vhsConfig: {
+        ...DEFAULT_VHS_EFFECT_CONFIG,
+        ...(this.session.settings.vhsConfig ?? {}),
+        ...patch,
+      },
+    });
   }
 
   /**
@@ -779,12 +878,176 @@ export class GameEngineFacade {
 
     if (s >= CANONICAL_ELEVEN_MILES_METERS && this.stateMachine.getState() === 'JOURNEY') {
       this.stateMachine.transition('FINAL_STRETCH', 'debug_teleport_final_stretch');
+    } else if (s < CANONICAL_ELEVEN_MILES_METERS && this.stateMachine.getState() === 'FINAL_STRETCH') {
+      this.stateMachine.transition('JOURNEY', 'debug_teleport_journey');
     }
+
+    this.storyDirector.syncForDebugTeleport(s);
+    this.scene3d.clearStoryEntities();
+    this.vehicle.controlLocks.drivingLocked = false;
+    this.vehicle.controlLocks.lockReason = null;
+    this.sim.switches.eyesClosed = false;
+    if (this.stateMachine.getState() === 'STORY_CINEMATIC') {
+      this.stateMachine.transition(
+        s >= CANONICAL_ELEVEN_MILES_METERS ? 'FINAL_STRETCH' : 'JOURNEY',
+        'debug_teleport_exit_cinematic',
+      );
+    }
+    this.storyFrame = this.storyDirector.step({
+      routeS: s,
+      maxRouteS: this.journey.maxRouteS,
+      elapsedActiveS: this.journey.elapsedActiveS,
+      dt: 0,
+      reducedEffects: this.session.settings.reducedEffects,
+      skipVisionLossSequences: this.session.settings.skipVisionLossSequences,
+    });
+    this.syncStoryCinematicLock(false);
 
     this.scene3d.syncWorldForTeleport(s, wx, wy, wz);
     this.syncVehicleFromPhysics();
     this.pushAllSnapshotsNow();
     return this.getDiagnostics();
+  }
+
+  private syncStoryCinematicLock(prevStoryCinematic: boolean): void {
+    if (!this.storyFrame) return;
+    const isNowCinematic = this.storyFrame.vehicleEffects.cinematicActive;
+
+    if (
+      this.storyFrame.enteredCinematicId ||
+      (isNowCinematic && this.stateMachine.getState() !== 'STORY_CINEMATIC')
+    ) {
+      this.input.clearHeld();
+      this.vehicle.controlLocks.drivingLocked = true;
+      this.vehicle.controlLocks.lockReason = this.storyFrame.vehicleEffects.lockReason;
+      this.bus.emit('vehicle:vision_lock_changed', {
+        locked: true,
+        reason: this.vehicle.controlLocks.lockReason,
+      });
+      if (this.stateMachine.getState() !== 'STORY_CINEMATIC') {
+        this.stateMachine.transition(
+          'STORY_CINEMATIC',
+          `story_cinematic_${this.storyFrame.vehicleEffects.cinematicId ?? 'active'}`,
+        );
+      }
+    } else if (
+      this.storyFrame.exitedCinematicId ||
+      this.storyFrame.shouldClearStaleInputs ||
+      (prevStoryCinematic && !isNowCinematic)
+    ) {
+      this.input.clearHeld();
+      this.vehicle.controlLocks.drivingLocked = false;
+      this.vehicle.controlLocks.lockReason = null;
+      this.sim.switches.eyesClosed = false;
+      this.bus.emit('vehicle:vision_lock_changed', {
+        locked: false,
+        reason: null,
+      });
+      if (this.stateMachine.getState() === 'STORY_CINEMATIC') {
+        const targetState =
+          this.journey.maxRouteS >= CANONICAL_ELEVEN_MILES_METERS ? 'FINAL_STRETCH' : 'JOURNEY';
+        this.stateMachine.transition(targetState, 'story_cinematic_completed');
+      }
+    }
+  }
+
+  /**
+   * Accessible skip for currently running automated STORY_CINEMATIC sequences (Mile 9 / Mile 11).
+   * Restores full visibility, unlocks driving, clears stale held inputs, and returns cleanly to JOURNEY/FINAL_STRETCH.
+   */
+  public skipStoryCinematic(): boolean {
+    if (this.disposed) return false;
+    const skipped = this.storyDirector.skipActiveCinematic();
+    if (!skipped && this.stateMachine.getState() !== 'STORY_CINEMATIC') {
+      return false;
+    }
+
+    this.audio.unlock();
+    this.audio.playSwitchClick(false);
+    this.input.clearHeld();
+    this.vehicle.controlLocks.drivingLocked = false;
+    this.vehicle.controlLocks.lockReason = null;
+    this.sim.switches.eyesClosed = false;
+    this.scene3d.clearStoryEntities();
+
+    this.storyFrame = this.storyDirector.step({
+      routeS: this.journey.routeS,
+      maxRouteS: this.journey.maxRouteS,
+      elapsedActiveS: this.journey.elapsedActiveS,
+      dt: 0,
+      reducedEffects: this.session.settings.reducedEffects,
+      skipVisionLossSequences: this.session.settings.skipVisionLossSequences,
+    });
+
+    if (this.stateMachine.getState() === 'STORY_CINEMATIC') {
+      const targetState =
+        this.journey.maxRouteS >= CANONICAL_ELEVEN_MILES_METERS ? 'FINAL_STRETCH' : 'JOURNEY';
+      this.stateMachine.transition(targetState, 'story_cinematic_skipped');
+    }
+
+    this.pushAllSnapshotsNow();
+    return true;
+  }
+
+  /**
+   * Developer-only helper (?debug=1 / verification): jumps to a canonical Story Mode mile (1..11, 12 = Final Segment)
+   * and optionally advances its mandatory story beat cleanly into REVEAL for atmospheric inspection.
+   */
+  public debugJumpToMile(mile: number, triggerBeat = true): EngineDiagnostics {
+    const clampedMile = Math.max(1, Math.min(12, Math.round(mile)));
+    const st = this.stateMachine.getState();
+    if (st !== 'JOURNEY' && st !== 'FINAL_STRETCH' && st !== 'STORY_CINEMATIC') {
+      this.startJourney('Tìm lại cuộc sống bình thường');
+    }
+
+    const profile = getStoryProfileByMile(clampedMile);
+    const beat = profile.requiredBeats[0];
+    const targetS =
+      triggerBeat && beat ? beat.triggerRouteS + 2 : Math.min(profile.endM - 60, profile.startM + 60);
+
+    // Ensure target mile can trigger cleanly even after jumping backwards in the inspector
+    this.debugTeleportToRouteS(targetS);
+
+    if (triggerBeat && beat) {
+      // Advance StoryDirector smoothly into REVEAL phase for immediate visual & telemetry inspection
+      const targetAdvanceS = Math.min(beat.foreshadowS + Math.min(1.4, beat.revealS * 0.55), 8.5);
+      const sliceDt = 0.2;
+      let acc = 0;
+      while (acc < targetAdvanceS) {
+        this.storyFrame = this.storyDirector.step({
+          routeS: this.journey.routeS,
+          maxRouteS: this.journey.maxRouteS,
+          elapsedActiveS: this.journey.elapsedActiveS + acc,
+          dt: sliceDt,
+          reducedEffects: this.session.settings.reducedEffects,
+          skipVisionLossSequences: this.session.settings.skipVisionLossSequences,
+        });
+        for (const cue of this.storyFrame.audioDirectives.oneShotCues) {
+          this.audio.playSpatialStoryCue(cue, this.cabinLookYawRad);
+        }
+        this.syncStoryCinematicLock(Boolean(this.storyFrame?.vehicleEffects.cinematicActive));
+        acc += sliceDt;
+        if (this.storyFrame.lifecycleState === 'REVEAL' && acc >= beat.foreshadowS + 0.6) {
+          break;
+        }
+      }
+      this.syncStoryCinematicLock(false);
+      // Keep radio power visual synced when inspecting Mile 6
+      if (clampedMile === 6 && this.storyFrame?.vehicleEffects.radioMotifActive) {
+        this.cockpit.radio.power = true;
+        this.syncSimSwitchesFromCockpit();
+      }
+    }
+
+    this.pushAllSnapshotsNow();
+    return this.getDiagnostics();
+  }
+
+  public debugSetCabinLook(yawRad: number, pitchRad: number): void {
+    const clamped = clampDriverCameraLook(yawRad, pitchRad);
+    this.cabinLookYawRad = clamped.yawRad;
+    this.cabinLookPitchRad = clamped.pitchRad;
+    this.pushAllSnapshotsNow();
   }
 
   /**
@@ -1172,6 +1435,7 @@ export class GameEngineFacade {
     const vehicleReport = this.scene3d.vehicleAdapter.getLoadReport();
     const worldDiag = this.scene3d.getWorldDiagnostics();
     const routeVal = this.worldRoute.validation;
+    const storyDiag = this.storyFrame?.diagnostics ?? this.storyDirector.getLastFrame()?.diagnostics;
     return {
       state: this.stateMachine.getState(),
       paused: this.stateMachine.isPaused(),
@@ -1212,6 +1476,25 @@ export class GameEngineFacade {
       routeArcLengthErrorPct: Number(routeVal.totalArcErrorPct.toFixed(5)),
       renderOriginRebaseCount: worldDiag?.renderOriginRebaseCount ?? 0,
       graphicsQuality: this.session.settings.graphicsQuality,
+      storyProfileId: storyDiag?.activeProfileId,
+      storyProfileTheme: storyDiag?.activeProfileTheme,
+      storyEventId: storyDiag?.currentEventId ?? null,
+      storyEventState: storyDiag?.eventLifecycleState ?? 'PENDING',
+      storyCompletedMandatoryIds: storyDiag?.completedMandatoryIds ?? [],
+      storyPendingMandatoryIds: storyDiag?.pendingMandatoryIds ?? [],
+      storyTotalMandatoryCount: storyDiag?.totalMandatoryCount ?? 12,
+      storyActiveEntities: storyDiag?.activeEntities ?? [],
+      storyInternalTension: storyDiag?.internalTension ?? 0,
+      storyActiveVehicleOverrides: storyDiag?.activeVehicleOverrides ?? [],
+      storyCameraPolicy: storyDiag?.cameraPolicy ?? 'free_cabin',
+      storyCleanupCount: storyDiag?.cleanupCount ?? 0,
+      storyCancelledCount: storyDiag?.cancelledCount ?? 0,
+      storyCinematicActive: storyDiag?.cinematicActive ?? false,
+      storyCinematicId: storyDiag?.cinematicId ?? null,
+      reducedEffects: this.session.settings.reducedEffects,
+      skipVisionLossSequences: this.session.settings.skipVisionLossSequences,
+      vhsEnabled: this.session.settings.vhsEnabled,
+      renderTelemetry: this.scene3d.getRenderTelemetry(),
     };
   }
 
@@ -1253,6 +1536,9 @@ export class GameEngineFacade {
         break;
       case 'skip_opening':
         this.skipOpening();
+        break;
+      case 'skip_cinematic':
+        this.skipStoryCinematic();
         break;
       case 'toggle_mute':
         this.toggleMute();
@@ -1420,13 +1706,35 @@ export class GameEngineFacade {
       return;
     }
 
-    // 4. Phase 03 Modular 60Hz Vehicle Physics + Phase 01 11-Mile Horror Journey
+    // 4. Phase 03/04 Modular 60Hz Vehicle Physics + Phase 05 StoryDirector Psychological Horror
     if (stateId !== 'JOURNEY' && stateId !== 'FINAL_STRETCH' && stateId !== 'STORY_CINEMATIC') {
       return;
     }
 
+    // Step Phase 05 StoryDirector on canonical arc length (never tripM, pauses cleanly when fixedDt stops)
+    const prevStoryCinematic = Boolean(this.storyFrame?.vehicleEffects.cinematicActive);
+    this.storyFrame = this.storyDirector.step({
+      routeS: this.journey.routeS,
+      maxRouteS: this.journey.maxRouteS,
+      elapsedActiveS: this.journey.elapsedActiveS,
+      dt: fixedDt,
+      reducedEffects: this.session.settings.reducedEffects,
+      skipVisionLossSequences: this.session.settings.skipVisionLossSequences,
+    });
+
+    // Play scheduled spatialized story audio cues on the SINGLE audio engine
+    for (const cue of this.storyFrame.audioDirectives.oneShotCues) {
+      this.audio.playSpatialStoryCue(cue, this.cabinLookYawRad);
+    }
+
+    // Enforce automated STORY_CINEMATIC entry/exit transitions & safe control locking
+    this.syncStoryCinematicLock(prevStoryCinematic);
+
+    const activeCinematic = this.storyFrame.vehicleEffects.cinematicActive;
     const driving = this.input.getDrivingInput();
-    this.updateVisionLock(driving.visionObscuredRequested);
+    if (!activeCinematic) {
+      this.updateVisionLock(driving.visionObscuredRequested);
+    }
 
     const projBefore = this.worldRoute.projectWorldToRoute(
       this.vehiclePhysics.x,
@@ -1463,6 +1771,10 @@ export class GameEngineFacade {
     this.pendingShiftUp = false;
     this.pendingShiftDown = false;
 
+    const effectiveDrivingLocked =
+      this.vehicle.controlLocks.drivingLocked || this.storyFrame.vehicleEffects.drivingInputLocked;
+    const effectiveAutopilot = activeCinematic || driving.visionObscuredRequested;
+
     const physRes = stepVehiclePhysics(
       this.vehiclePhysics,
       fixedDt,
@@ -1475,10 +1787,10 @@ export class GameEngineFacade {
         shiftDown,
         ignitionOn: this.cockpit.ignitionOn,
         autoShiftAssist: this.session.settings.autoShiftAssist,
-        drivingLocked: this.vehicle.controlLocks.drivingLocked,
-        visionAutopilot: driving.visionObscuredRequested,
-        autopilotTargetSpeedMps: 14.5,
-        autopilotTargetLateralM: 1.2,
+        drivingLocked: effectiveDrivingLocked,
+        visionAutopilot: effectiveAutopilot,
+        autopilotTargetSpeedMps: activeCinematic ? 13.5 : 14.5,
+        autopilotTargetLateralM: 1.25,
       },
       (wx, wz) => this.queryJourneySurface(wx, wz),
       barrier,
@@ -1524,7 +1836,7 @@ export class GameEngineFacade {
       Math.floor(this.journey.maxRouteS / CANONICAL_METERS_PER_MILE) + 1,
     );
 
-    // Authoritative Phase 04 journey progression (routeS reverses cleanly; maxRouteS is strictly monotonic)
+    // Authoritative Phase 04/05 journey progression (routeS reverses cleanly; maxRouteS is strictly monotonic)
     this.journey.elapsedActiveS += fixedDt;
     this.journey.routeS = newRouteS;
     this.journey.maxRouteS = Math.max(this.journey.maxRouteS, newRouteS);
@@ -1536,7 +1848,7 @@ export class GameEngineFacade {
       Math.floor(this.journey.maxRouteS / CANONICAL_METERS_PER_MILE) + 1,
     );
 
-    // Keep Mile 1-11 simulation rules synchronized on canonical 1:1 miles without premature 3300m victory
+    // Keep legacy SimulationState HUD telemetry synchronized while StoryDirector owns all Story Mode horror pacing
     const clampedMile = Math.min(11, Math.max(1, projAfter.frame.mileIndex));
     const mileStartM = (clampedMile - 1) * CANONICAL_METERS_PER_MILE;
     const mileFrac = Math.max(
@@ -1550,46 +1862,48 @@ export class GameEngineFacade {
     this.sim.speedKmh = this.vehiclePhysics.speedKmh;
     this.sim.lateralOffset = newLateral;
     this.sim.steerAngle = this.vehiclePhysics.steerInputSmoothed;
+    this.sim.hazards.length = 0;
 
     const simInput: InputState = {
       accelerate: driving.accelerate,
       brake: driving.brake,
       steerLeft: driving.steerLeft,
       steerRight: driving.steerRight,
-      closeEyes: driving.visionObscuredRequested,
+      closeEyes: effectiveAutopilot,
     };
 
-    const prevRadio = this.sim.switches.radio;
-    const prevPhase = this.sim.phase;
     const eventRng = () => this.random.get('event').next();
+    stepSimulation(this.sim, fixedDt, simInput, eventRng);
 
-    const events = stepSimulation(this.sim, fixedDt, simInput, eventRng);
-
-    // Reassert canonical 1:1 speed/distance proxy & Mile 11 Red Light proximity
+    // Story Mode atmospheric discipline: StoryDirector governs horror; suppress legacy prototype arcade hazards/banners/defeat
+    this.sim.hazards.length = 0;
+    this.sim.knockIntensity = 0;
+    this.sim.warningMessage = '';
+    this.sim.hull = 3;
+    this.sim.sanity = 100;
+    this.sim.phase = 'playing';
     this.sim.distanceMeters = simProxyDist;
     this.sim.currentMile = clampedMile;
     this.sim.lateralOffset = newLateral;
     this.sim.steerAngle = this.vehiclePhysics.steerInputSmoothed;
-    this.sim.redLightProximity =
-      newRouteS >= CANONICAL_METERS_PER_MILE * 10 && newRouteS <= CANONICAL_ELEVEN_MILES_METERS + 80
-        ? Math.max(0, Math.min(1, 1 - Math.abs(CANONICAL_ELEVEN_MILES_METERS - newRouteS) / 420))
-        : 0;
-
-    if (events.collided) {
-      this.vehiclePhysics.vx *= 0.62;
-      this.vehiclePhysics.vz *= 0.62;
-      this.vehiclePhysics.forwardSpeedMps *= 0.62;
-      this.vehiclePhysics.speedKmh = Math.abs(this.vehiclePhysics.forwardSpeedMps) * 3.6;
-    }
     this.sim.speedKmh = this.vehiclePhysics.speedKmh;
+    this.sim.redLightProximity = this.storyFrame.visualEffects.redClimaxIntensity;
+    this.sim.vhsGlitch = this.storyFrame.visualEffects.vhsDisturbance;
 
-    // Reflect Mile 3's supernatural radio activation in the 3D Volvo cockpit radio
-    if (!prevRadio && this.sim.switches.radio && !this.cockpit.radio.power) {
-      this.cockpit.radio.power = true;
-    }
+    // Smoothly blend StoryDirector's cabin thermal offset (Mile 1 cold onset, Mile 8 fictional frost) with heater control
+    const heaterLiftC = this.cockpit.climate.heaterActive
+      ? 6 + this.cockpit.climate.fanSpeed * 2.5
+      : 0;
+    const targetCabinC = Math.max(
+      -9,
+      Math.min(28, 15 + this.storyFrame.vehicleEffects.cabinTempOffsetC + heaterLiftC),
+    );
+    this.sim.cabinTempC += (targetCabinC - this.sim.cabinTempC) * Math.min(1, fixedDt * 0.65);
+
+    // Reflect StoryDirector radio interference / opening motif non-destructively without locking user toggle
+    this.syncSimSwitchesFromCockpit();
 
     // Step interactive cockpit gauges, wipers, physical mile trip meter & panel locks
-    const mileCfg = getMileConfig(clampedMile);
     stepCockpitState(
       this.cockpit,
       {
@@ -1600,7 +1914,7 @@ export class GameEngineFacade {
         coolantTempC: this.vehiclePhysics.coolantTempC,
         distanceDeltaM: physRes.distanceDeltaM,
         postDepartureLocked: true,
-        radioCursed: Boolean(mileCfg.radioForbidden),
+        radioCursed: this.storyFrame.vehicleEffects.radioInterference > 0.25,
         elapsedS: this.journey.elapsedActiveS,
       },
       fixedDt,
@@ -1613,16 +1927,8 @@ export class GameEngineFacade {
     }
 
     if (physRes.barrierHit && physRes.barrierImpactSpeedMps > 2.2) {
-      this.sim.cameraTrauma = Math.min(1, this.sim.cameraTrauma + 0.35);
+      this.sim.cameraTrauma = Math.min(1, this.sim.cameraTrauma + 0.28);
       this.audio.playSuspensionThud(Math.min(1, physRes.barrierImpactSpeedMps / 6));
-    }
-
-    if (events.collided) {
-      this.audio.playCollision();
-      this.bus.emit('vehicle:collision', {
-        severity: events.collisionSeverity,
-        hazardType: 'road_hazard',
-      });
     }
 
     // Monotonic 1:1 mile crossing ledger triggers (never re-trigger when reversing)
@@ -1637,7 +1943,6 @@ export class GameEngineFacade {
           this.bus,
         )
       ) {
-        this.audio.playMileSting(newMaxMile);
         this.bus.emit('journey:mile_entered', {
           mileIndex: newMaxMile,
           routeS: this.journey.routeS,
@@ -1646,7 +1951,10 @@ export class GameEngineFacade {
     }
 
     // Canonical Mile 11 -> Final Stretch transition at 17,702.784 m
-    if (this.journey.maxRouteS >= CANONICAL_ELEVEN_MILES_METERS && stateId === 'JOURNEY') {
+    if (
+      this.journey.maxRouteS >= CANONICAL_ELEVEN_MILES_METERS &&
+      this.stateMachine.getState() === 'JOURNEY'
+    ) {
       this.ledger.triggerOnce(
         'evt_final_stretch_entered',
         12,
@@ -1669,18 +1977,6 @@ export class GameEngineFacade {
         this.bus,
       );
       this.stateMachine.transition('RESULTS', 'journey_victory_18702m');
-    }
-
-    if (events.knockPulse) {
-      this.audio.playWindowKnock();
-    }
-    if (events.crosserTelegraph) {
-      this.audio.playTelegraphCue();
-    }
-
-    const nextPhase = this.sim.phase as SimulationState['phase'];
-    if (nextPhase !== prevPhase && nextPhase === 'gameover') {
-      this.stateMachine.transition('FAILED', 'journey_defeat');
     }
   }
 
@@ -1840,10 +2136,17 @@ export class GameEngineFacade {
         playing: perms.simulationActive && !paused,
         speedKmh: this.sim.speedKmh,
         heaterOn: this.sim.switches.heater,
-        radioOn: this.sim.switches.radio,
-        radioCursed: Boolean(mileCfg.radioForbidden),
+        radioOn:
+          this.sim.switches.radio ||
+          Boolean(this.storyFrame && this.storyFrame.audioDirectives.radioStaticLevel > 0.08),
+        radioCursed: Boolean(
+          mileCfg.radioForbidden ||
+            (this.storyFrame && this.storyFrame.vehicleEffects.radioInterference > 0.25),
+        ),
         sanity: this.sim.sanity,
-        eyesClosed: this.sim.switches.eyesClosed,
+        eyesClosed:
+          this.sim.switches.eyesClosed ||
+          Boolean(this.storyFrame && this.storyFrame.visualEffects.visionObscurity > 0.25),
         dt: frameDt,
         engineRPM: audioTelem.engineRPM,
         engineLoad: audioTelem.engineLoad,
@@ -1856,6 +2159,7 @@ export class GameEngineFacade {
         windIntensity: blendedEnv.windIntensity,
         waterAmbienceMix: blendedEnv.waterAmbienceMix,
         emberParticleMix: blendedEnv.emberParticleMix,
+        storyAudio: this.storyFrame?.audioDirectives ?? null,
       });
 
       const pose = interpolateVehiclePose(this.vehiclePhysics, interpolationAlpha);
@@ -1878,6 +2182,13 @@ export class GameEngineFacade {
           blendedEnv,
           graphicsQuality: this.session.settings.graphicsQuality,
         },
+        this.storyFrame,
+        {
+          vhsEnabled: this.session.settings.vhsEnabled,
+          vhsIntensity: this.session.settings.vhsIntensity,
+          vhsConfig: this.session.settings.vhsConfig ?? DEFAULT_VHS_EFFECT_CONFIG,
+          reducedEffects: this.session.settings.reducedEffects,
+        },
       );
     }
 
@@ -1899,7 +2210,13 @@ export class GameEngineFacade {
     return {
       state: st,
       paused: this.stateMachine.isPaused(),
-      settings: { ...this.session.settings },
+      settings: {
+        ...this.session.settings,
+        vhsConfig: {
+          ...DEFAULT_VHS_EFFECT_CONFIG,
+          ...(this.session.settings.vhsConfig ?? {}),
+        },
+      },
       opening: st === 'OPENING' ? evaluateOpeningStoryboard(this.openingTimeS) : null,
       prep: {
         ...this.prep,
@@ -1924,6 +2241,12 @@ export class GameEngineFacade {
       vehicleGear: this.vehiclePhysics.gear,
       tripMiles: this.cockpit.tripMiles,
       fuelL: this.vehiclePhysics.fuelL,
+      storyVisual: this.storyFrame ? { ...this.storyFrame.visualEffects } : null,
+      storyCinematicActive: Boolean(this.storyFrame?.vehicleEffects.cinematicActive),
+      storyCinematicId: this.storyFrame?.vehicleEffects.cinematicId ?? null,
+      storyCinematicProgress: this.storyFrame?.vehicleEffects.cinematicProgress ?? 0,
+      storyCinematicSubtitle: this.storyFrame?.cinematicSubtitle ?? null,
+      storyDrivingLocked: this.vehicle.controlLocks.drivingLocked,
     };
   }
 

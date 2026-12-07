@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { resolveAssetUrl } from '../rendering/graphicsPresets';
+import type { StoryVehicleEffects } from '../story/storyDirector';
 import type { CockpitControlId, CockpitState } from './cockpitState';
 import {
   VOLVO_240_PHYSICS_CONFIG,
@@ -8,6 +10,12 @@ import {
   type WheelId,
 } from './vehiclePhysics';
 import { VOLVO_240_MAPPING } from './volvoMapping';
+import {
+  calibrateVolvoMaterial,
+  createHeadlightVolumetricMaterial,
+  createUnderbodyContactShadowTexture,
+  VOLVO_240_EXTERIOR_PAINT_HEX,
+} from './volvoPbrMaterials';
 
 export type VehicleAssetSource = 'loading' | 'supplied_volvo_240_glb' | 'temporary_fallback';
 
@@ -79,17 +87,33 @@ export class VehicleAssetAdapter {
   // Dynamic interior/exterior lighting & emissive materials
   private leftHeadlight: THREE.SpotLight;
   private rightHeadlight: THREE.SpotLight;
+  private headlightNearFill: THREE.SpotLight;
+  private leftBeamCone: THREE.Mesh | null = null;
+  private rightBeamCone: THREE.Mesh | null = null;
+  private beamConeMat: THREE.ShaderMaterial | null = null;
+  private underbodyShadowMesh: THREE.Mesh | null = null;
+  private underbodyShadowTex: THREE.CanvasTexture | null = null;
+  private volumetricHeadlightsEnabled = true;
   private dashBacklight: THREE.PointLight;
   private domeLight: THREE.PointLight;
   private headlightLensMeshes: THREE.Mesh[] = [];
   private taillightRedMeshes: THREE.Mesh[] = [];
   private dialBacklightMats: THREE.MeshStandardMaterial[] = [];
+  private pointerBacklightMats: THREE.MeshStandardMaterial[] = [];
   private radioDisplayMats: THREE.MeshStandardMaterial[] = [];
   private telltaleMats: THREE.MeshStandardMaterial[] = [];
   private interiorMirrorMat: THREE.MeshStandardMaterial | null = null;
+  private interiorMirrorMesh: THREE.Mesh | null = null;
+  private fallbackMirrorTex: THREE.CanvasTexture | null = null;
   private tripCanvas: HTMLCanvasElement | null = null;
   private tripTexture: THREE.CanvasTexture | null = null;
   private lastTripDisplayKey = '';
+
+  // Phase 05 non-destructive interior windshield condensation & frost perimeter overlay
+  private windshieldFxMesh: THREE.Mesh | null = null;
+  private windshieldFxMat: THREE.MeshBasicMaterial | null = null;
+  private windshieldCondTex: THREE.CanvasTexture | null = null;
+  private windshieldFrostTex: THREE.CanvasTexture | null = null;
 
   // Diagnostic wheel strut lines & ground markers (hidden by default)
   private diagWheelStruts = new Map<WheelId, THREE.Mesh>();
@@ -113,31 +137,267 @@ export class VehicleAssetAdapter {
     this.diagnosticsRoot.visible = false;
     this.root.add(this.diagnosticsRoot);
 
-    // Mount vehicle headlights in +Z forward chassis frame (FL x=+0.64, FR x=-0.64, y=0.68, z=+2.22)
-    this.leftHeadlight = new THREE.SpotLight(0xffe4ad, 0, 145, Math.PI / 4.8, 0.5, 1.12);
-    this.leftHeadlight.position.set(0.64, 0.68, 2.24);
-    this.leftHeadlight.target.position.set(0.85, -0.35, 38);
-    this.rightHeadlight = new THREE.SpotLight(0xffe4ad, 0, 145, Math.PI / 4.8, 0.5, 1.12);
-    this.rightHeadlight.position.set(-0.64, 0.68, 2.24);
-    this.rightHeadlight.target.position.set(-0.85, -0.35, 38);
+    // Mount dual-stage halogen headlights in +Z forward chassis frame (FL x=+0.64, FR x=-0.64, y=0.68, z=+2.24)
+    this.leftHeadlight = new THREE.SpotLight(0xfff1d6, 0, 165, Math.PI / 4.2, 0.66, 1.22);
+    this.leftHeadlight.position.set(0.64, 0.69, 2.24);
+    this.leftHeadlight.target.position.set(0.45, -0.55, 34);
+
+    this.rightHeadlight = new THREE.SpotLight(0xfff1d6, 0, 165, Math.PI / 4.2, 0.66, 1.22);
+    this.rightHeadlight.position.set(-0.64, 0.69, 2.24);
+    this.rightHeadlight.target.position.set(-0.45, -0.55, 34);
+
+    // Broad near-road fill beam illuminating asphalt, shoulders, and fences right ahead of the hood
+    this.headlightNearFill = new THREE.SpotLight(0xffe9c2, 0, 44, Math.PI / 2.6, 0.85, 1.35);
+    this.headlightNearFill.position.set(0.0, 0.64, 2.28);
+    this.headlightNearFill.target.position.set(0.0, -0.75, 12.5);
 
     if (options?.enableSpotlights !== false) {
       this.root.add(this.leftHeadlight, this.leftHeadlight.target);
       this.root.add(this.rightHeadlight, this.rightHeadlight.target);
+      this.root.add(this.headlightNearFill, this.headlightNearFill.target);
     }
 
-    // Subtle 1980s warm amber-green instrument binnacle illumination (never washes out windshield)
-    this.dashBacklight = new THREE.PointLight(0xd99b4a, 0.28, 0.95, 2.0);
-    this.dashBacklight.position.set(0.32, 0.96, 0.52);
+    // Subtle 1980s warm amber-green instrument binnacle illumination tucked into cluster recess (never floods steering wheel)
+    this.dashBacklight = new THREE.PointLight(0xdfa250, 0.16, 0.62, 2.2);
+    this.dashBacklight.position.set(0.35, 0.96, 0.64);
     this.root.add(this.dashBacklight);
 
     // Cabin interior dome light (ceiling center)
-    this.domeLight = new THREE.PointLight(0xffd79e, 0.0, 2.2, 1.8);
+    this.domeLight = new THREE.PointLight(0xffd79e, 0.0, 2.4, 1.8);
     this.domeLight.position.set(0.0, 1.31, 0.05);
     this.root.add(this.domeLight);
 
+    this.buildVolumetricHeadlightCones();
+    this.buildUnderbodyContactShadow();
     this.buildInteractionHitboxes();
     this.buildDiagnosticsOverlay();
+    this.buildWindshieldStoryOverlay();
+  }
+
+  private buildVolumetricHeadlightCones(): void {
+    this.beamConeMat = createHeadlightVolumetricMaterial();
+    // Tapered open cone pointing along +Z from each headlamp lens
+    const coneLen = 19.5;
+    const coneGeo = new THREE.CylinderGeometry(0.14, 2.45, coneLen, 18, 1, true);
+    coneGeo.rotateX(Math.PI / 2);
+    coneGeo.translate(0, 0, coneLen * 0.5);
+
+    this.leftBeamCone = new THREE.Mesh(coneGeo, this.beamConeMat);
+    this.leftBeamCone.position.set(0.64, 0.67, 2.28);
+    this.leftBeamCone.rotation.set(0.045, 0.015, 0);
+    this.leftBeamCone.visible = false;
+    this.leftBeamCone.renderOrder = 6;
+
+    this.rightBeamCone = new THREE.Mesh(coneGeo, this.beamConeMat);
+    this.rightBeamCone.position.set(-0.64, 0.67, 2.28);
+    this.rightBeamCone.rotation.set(0.045, -0.015, 0);
+    this.rightBeamCone.visible = false;
+    this.rightBeamCone.renderOrder = 6;
+
+    this.root.add(this.leftBeamCone, this.rightBeamCone);
+  }
+
+  private buildUnderbodyContactShadow(): void {
+    this.underbodyShadowTex = createUnderbodyContactShadowTexture();
+    if (!this.underbodyShadowTex) return;
+    const mat = new THREE.MeshBasicMaterial({
+      map: this.underbodyShadowTex,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    const geo = new THREE.PlaneGeometry(2.18, 5.15);
+    geo.rotateX(-Math.PI / 2);
+    this.underbodyShadowMesh = new THREE.Mesh(geo, mat);
+    this.underbodyShadowMesh.name = 'Volvo240_UnderbodyContactShadow';
+    this.underbodyShadowMesh.position.set(0, 0.018, 0.08);
+    this.underbodyShadowMesh.renderOrder = 1;
+    this.root.add(this.underbodyShadowMesh);
+  }
+
+  public configureRenderingQuality(options: {
+    volumetricHeadlights: boolean;
+    castHeadlightShadows: boolean;
+    shadowMapSize: number;
+  }): void {
+    this.volumetricHeadlightsEnabled = options.volumetricHeadlights;
+    const allowShadow = options.castHeadlightShadows && !this.isSoftwareGl;
+    // Use right headlight as the single directional-tight shadow caster to keep shadow cost crisp & bounded
+    this.rightHeadlight.castShadow = allowShadow;
+    this.leftHeadlight.castShadow = false;
+    if (allowShadow) {
+      const sz = Math.max(512, Math.min(2048, options.shadowMapSize));
+      if (this.rightHeadlight.shadow.mapSize.width !== sz) {
+        this.rightHeadlight.shadow.mapSize.set(sz, sz);
+        this.rightHeadlight.shadow.map?.dispose();
+        this.rightHeadlight.shadow.map = null;
+      }
+      this.rightHeadlight.shadow.camera.near = 1.2;
+      this.rightHeadlight.shadow.camera.far = 96;
+      this.rightHeadlight.shadow.bias = -0.00045;
+      this.rightHeadlight.shadow.normalBias = 0.03;
+    }
+  }
+
+  /**
+   * Binds a live rearview mirror RenderTarget texture (Medium/High hardware GPU)
+   * or reverts cleanly to the period-accurate night-road fallback mirror texture.
+   */
+  public setRearviewMirrorTexture(texture: THREE.Texture | null): void {
+    if (!this.interiorMirrorMat) return;
+    if (texture) {
+      this.interiorMirrorMat.map = texture;
+      this.interiorMirrorMat.color.setHex(0xd6e0e6);
+      this.interiorMirrorMat.roughness = 0.08;
+      this.interiorMirrorMat.metalness = 0.15;
+    } else {
+      this.interiorMirrorMat.map = this.fallbackMirrorTex;
+      this.interiorMirrorMat.color.setHex(0xb8c5cf);
+      this.interiorMirrorMat.roughness = 0.14;
+      this.interiorMirrorMat.metalness = 0.52;
+    }
+    this.interiorMirrorMat.needsUpdate = true;
+  }
+
+  public getInteriorMirrorMesh(): THREE.Mesh | null {
+    return this.interiorMirrorMesh;
+  }
+
+  /**
+   * Creates a restrained interior perimeter condensation / fictional frost layer aligned to
+   * the Volvo 240 windshield inner plane. Keeps the center driver sightline clear for readability.
+   */
+  private buildWindshieldStoryOverlay(): void {
+    if (typeof document === 'undefined') return;
+    const makeEdgeTex = (mode: 'condensation' | 'frost'): THREE.CanvasTexture => {
+      const c = document.createElement('canvas');
+      c.width = 512;
+      c.height = 256;
+      const ctx = c.getContext('2d');
+      if (ctx) {
+        ctx.clearRect(0, 0, 512, 256);
+        const grad = ctx.createRadialGradient(256, 128, 72, 256, 128, 268);
+        if (mode === 'condensation') {
+          grad.addColorStop(0.0, 'rgba(185, 206, 224, 0.0)');
+          grad.addColorStop(0.56, 'rgba(176, 198, 218, 0.06)');
+          grad.addColorStop(0.84, 'rgba(182, 204, 224, 0.36)');
+          grad.addColorStop(1.0, 'rgba(196, 216, 234, 0.65)');
+          ctx.fillStyle = grad;
+          ctx.fillRect(0, 0, 512, 256);
+        } else {
+          // Soft translucent rime border keeping center driver view open
+          grad.addColorStop(0.0, 'rgba(205, 232, 252, 0.0)');
+          grad.addColorStop(0.52, 'rgba(195, 226, 248, 0.03)');
+          grad.addColorStop(0.76, 'rgba(204, 232, 252, 0.34)');
+          grad.addColorStop(0.92, 'rgba(220, 240, 255, 0.68)');
+          grad.addColorStop(1.0, 'rgba(232, 246, 255, 0.86)');
+          ctx.fillStyle = grad;
+          ctx.fillRect(0, 0, 512, 256);
+
+          // Organic frost cloudlets & micro-crystalline stippling along perimeter only
+          let seed = 1337;
+          const rand = () => {
+            seed = (seed * 16807) % 2147483647;
+            return (seed - 1) / 2147483646;
+          };
+
+          for (let i = 0; i < 180; i++) {
+            const edge = i % 4;
+            let x = 0;
+            let y = 0;
+            if (edge === 0) {
+              x = rand() * 512;
+              y = rand() * 52;
+            } else if (edge === 1) {
+              x = rand() * 512;
+              y = 256 - rand() * 44;
+            } else if (edge === 2) {
+              x = rand() * 88;
+              y = rand() * 256;
+            } else {
+              x = 512 - rand() * 88;
+              y = rand() * 256;
+            }
+            const r = 6 + rand() * 22;
+            const puff = ctx.createRadialGradient(x, y, 0, x, y, r);
+            puff.addColorStop(0, `rgba(224, 242, 255, ${0.12 + rand() * 0.14})`);
+            puff.addColorStop(1, 'rgba(200, 230, 250, 0)');
+            ctx.fillStyle = puff;
+            ctx.beginPath();
+            ctx.arc(x, y, r, 0, Math.PI * 2);
+            ctx.fill();
+          }
+
+          // Fine hair-thin dendritic ice needles strictly near glass frame edges
+          ctx.strokeStyle = 'rgba(228, 246, 255, 0.32)';
+          ctx.lineWidth = 0.75;
+          for (let i = 0; i < 96; i++) {
+            const edge = i % 4;
+            let sx = 0;
+            let sy = 0;
+            let ang = 0;
+            if (edge === 0) {
+              sx = rand() * 512;
+              sy = 1;
+              ang = Math.PI * 0.5 + (rand() - 0.5) * 0.85;
+            } else if (edge === 1) {
+              sx = rand() * 512;
+              sy = 255;
+              ang = -Math.PI * 0.5 + (rand() - 0.5) * 0.85;
+            } else if (edge === 2) {
+              sx = 1;
+              sy = rand() * 256;
+              ang = (rand() - 0.5) * 0.85;
+            } else {
+              sx = 511;
+              sy = rand() * 256;
+              ang = Math.PI + (rand() - 0.5) * 0.85;
+            }
+            const len = 10 + rand() * 34;
+            const ex = sx + Math.cos(ang) * len;
+            const ey = sy + Math.sin(ang) * len;
+            ctx.beginPath();
+            ctx.moveTo(sx, sy);
+            ctx.lineTo(ex, ey);
+            for (const frac of [0.35, 0.68]) {
+              const mx = sx + (ex - sx) * frac;
+              const my = sy + (ey - sy) * frac;
+              const bl = len * (0.34 - frac * 0.16);
+              ctx.moveTo(mx, my);
+              ctx.lineTo(mx + Math.cos(ang + 0.58) * bl, my + Math.sin(ang + 0.58) * bl);
+              ctx.moveTo(mx, my);
+              ctx.lineTo(mx + Math.cos(ang - 0.58) * bl, my + Math.sin(ang - 0.58) * bl);
+            }
+            ctx.stroke();
+          }
+        }
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.needsUpdate = true;
+      return tex;
+    };
+
+    this.windshieldCondTex = makeEdgeTex('condensation');
+    this.windshieldFrostTex = makeEdgeTex('frost');
+    this.windshieldFxMat = new THREE.MeshBasicMaterial({
+      map: this.windshieldCondTex,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const geo = new THREE.PlaneGeometry(1.32, 0.56);
+    this.windshieldFxMesh = new THREE.Mesh(geo, this.windshieldFxMat);
+    // Positioned cleanly just inside the front Volvo 240 windshield rake (+Z forward)
+    this.windshieldFxMesh.position.set(0.0, 1.155, 0.72);
+    this.windshieldFxMesh.rotation.set(-0.56, Math.PI, 0);
+    this.windshieldFxMesh.renderOrder = 11;
+    this.windshieldFxMesh.visible = false;
+    this.root.add(this.windshieldFxMesh);
   }
 
   public getSource(): VehicleAssetSource {
@@ -167,7 +427,7 @@ export class VehicleAssetAdapter {
   }): Promise<VehicleAssetLoadReport> {
     if (this.disposed) return this.getLoadReport();
 
-    const url = options?.url ?? VOLVO_240_MAPPING.assetPath;
+    const url = options?.url ?? resolveAssetUrl(VOLVO_240_MAPPING.assetPath);
     if (options?.forceFallback) {
       this.mountTemporaryFallback();
       return this.getLoadReport();
@@ -205,17 +465,6 @@ export class VehicleAssetAdapter {
 
     // Preserve active Chassis scene while explicitly excluding/hiding any archived placeholder geometry
     // and legacy pure_black steering-ring duplicate overlapping the detailed Volvo 240 steering grip
-    const interiorTintByMaterial: Record<string, number> = {
-      '240 • Smoked charcoal ABS': 0x262a2f,
-      '240 • Graphite padded vinyl': 0x2f343a,
-      '240 • Molded rubber': 0x1d1f23,
-      '240 • Aged walnut trim': 0x623e26,
-      '240 • Woven bolster binding': 0x3b424c,
-      '240 • Blue grey seat broadcloth': 0x4b5868,
-      '240 • Heathered graphite carpet': 0x26292e,
-      '240 • Graphite belt webbing': 0x2c3036,
-    };
-
     glbScene.traverse((obj) => {
       if (archivedSet.has(obj.name) || obj.name.toUpperCase().includes('SOURCE ARCHIVE')) {
         obj.visible = false;
@@ -243,51 +492,30 @@ export class VehicleAssetAdapter {
           }
         }
 
+        const normObjName = this.normalizeNodeName(obj.name);
+        const isGlassNode = VOLVO_240_MAPPING.nodes.glass.some(
+          (g) => this.normalizeNodeName(g) === normObjName,
+        );
+        const isClusterGlassNode =
+          normObjName === this.normalizeNodeName(VOLVO_240_MAPPING.nodes.gauges.clusterGlass);
+
         const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
         for (const mat of mats) {
           if (!mat) continue;
-          const std = mat as THREE.MeshStandardMaterial & { transmission?: number };
+          const std = mat as THREE.MeshStandardMaterial;
           if (std.map) seenTextures.add(std.map);
           if (std.normalMap) seenTextures.add(std.normalMap);
           if (std.roughnessMap) seenTextures.add(std.roughnessMap);
           if (std.metalnessMap) seenTextures.add(std.metalnessMap);
 
-          // Apply accurate Volvo 240 baseColor tint for unbaked grayscale detail grain textures
-          // (preserves 100% of original packed 512x512 grain/weave/veneer texture resolution)
-          const tintHex = interiorTintByMaterial[std.name];
-          if (tintHex !== undefined && std.color) {
-            std.color.setHex(tintHex);
-          }
-
-          // Software WebGL optimization: avoid 2x full-scene transmission render pass over 352k tris
-          // without altering geometry or downscaling any textures.
-          if (this.isSoftwareGl && typeof std.transmission === 'number' && std.transmission > 0) {
-            std.transmission = 0;
-            std.transparent = true;
-            std.opacity = Math.min(std.opacity, 0.86);
-          }
-
-          // Keep windshield & cluster acrylic crystal-clear so interior lights never white-out glass
-          const normObjName = this.normalizeNodeName(obj.name);
-          const isGlassNode = VOLVO_240_MAPPING.nodes.glass.some(
-            (g) => this.normalizeNodeName(g) === normObjName,
-          );
-          if (std.name === 'glass' || isGlassNode) {
-            std.transparent = true;
-            std.opacity = 0.14;
-            std.roughness = 0.08;
-            std.depthWrite = false;
-            std.envMapIntensity = 0.35;
-          } else if (
-            std.name === '240 • Clear instrument acrylic' ||
-            normObjName === this.normalizeNodeName(VOLVO_240_MAPPING.nodes.gauges.clusterGlass)
-          ) {
-            std.transparent = true;
-            std.opacity = 0.1;
-            std.roughness = 0.12;
-            std.depthWrite = false;
-            std.envMapIntensity = 0.2;
-          }
+          // Apply authoritative Phase 06 October 2013 Volvo 240 PBR material & color-space calibration
+          // (preserves 100% of original packed GLB geometry and texture resolutions)
+          calibrateVolvoMaterial(mat, {
+            isGlassNode,
+            isClusterGlassNode,
+            isSoftwareGl: this.isSoftwareGl,
+            anisotropy: this.isSoftwareGl ? 1 : 4,
+          });
 
           // Track emissive-capable materials for live backlighting & exterior lamps (using normalized GLTFLoader names)
           if (
@@ -309,6 +537,13 @@ export class VehicleAssetAdapter {
             if (std instanceof THREE.MeshStandardMaterial && !this.dialBacklightMats.includes(std)) {
               this.dialBacklightMats.push(std);
             }
+          }
+          if (
+            std.name === '240 • Vermilion pointers' &&
+            std instanceof THREE.MeshStandardMaterial &&
+            !this.pointerBacklightMats.includes(std)
+          ) {
+            this.pointerBacklightMats.push(std);
           }
           if (
             normObjName === this.normalizeNodeName(VOLVO_240_MAPPING.nodes.radio.deck) &&
@@ -408,16 +643,64 @@ export class VehicleAssetAdapter {
   }
 
   /**
-   * Adds a period-accurate interior rearview mirror mounted to the upper windshield header
-   * (honest fallback reflective shader without multi-pass world rendering).
+   * Adds a period-accurate interior rearview mirror mounted to the upper windshield header.
+   * Supports both preset-scaled live reflection RenderTarget (Medium/High hardware GPU)
+   * and an atmospheric night-road/treeline painted reflection fallback (Low / software GL).
    */
+  private createFallbackMirrorTexture(): THREE.CanvasTexture | null {
+    if (typeof document === 'undefined') return null;
+    const c = document.createElement('canvas');
+    c.width = 256;
+    c.height = 64;
+    const ctx = c.getContext('2d');
+    if (ctx) {
+      // Subtle night sky -> dark pine treeline -> receding asphalt ribbon
+      const sky = ctx.createLinearGradient(0, 0, 0, 64);
+      sky.addColorStop(0.0, '#0c1520');
+      sky.addColorStop(0.45, '#13202e');
+      sky.addColorStop(0.54, '#0c1216');
+      sky.addColorStop(1.0, '#171c20');
+      ctx.fillStyle = sky;
+      ctx.fillRect(0, 0, 256, 64);
+
+      // Faint receding highway trapezoid & dim red taillight bounce
+      ctx.fillStyle = '#23282e';
+      ctx.beginPath();
+      ctx.moveTo(114, 34);
+      ctx.lineTo(142, 34);
+      ctx.lineTo(186, 64);
+      ctx.lineTo(70, 64);
+      ctx.closePath();
+      ctx.fill();
+
+      // Dashed faint yellow center line receding
+      ctx.strokeStyle = 'rgba(155, 132, 74, 0.32)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(128, 36);
+      ctx.lineTo(128, 62);
+      ctx.stroke();
+
+      // Subtle dark rear window / C-pillar framing vignette
+      const vig = ctx.createRadialGradient(128, 32, 38, 128, 32, 134);
+      vig.addColorStop(0, 'rgba(0,0,0,0)');
+      vig.addColorStop(1, 'rgba(2,4,7,0.52)');
+      ctx.fillStyle = vig;
+      ctx.fillRect(0, 0, 256, 64);
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    return tex;
+  }
+
   private mountInteriorRearviewMirror(): void {
     const mirrorGroup = new THREE.Group();
     mirrorGroup.name = 'Interior_Rearview_Mirror_Assembly';
     const frameMat = new THREE.MeshStandardMaterial({
       color: 0x17191c,
       roughness: 0.72,
-      metalness: 0.15,
+      metalness: 0.12,
     });
     const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.01, 0.085, 8), frameMat);
     stem.position.set(0.0, 1.285, 0.49);
@@ -428,18 +711,23 @@ export class VehicleAssetAdapter {
     housing.position.set(0.0, 1.242, 0.475);
     mirrorGroup.add(housing);
 
+    this.fallbackMirrorTex = this.createFallbackMirrorTexture();
     const glassMat = new THREE.MeshStandardMaterial({
-      color: 0x26313a,
+      color: 0xb8c5cf,
+      map: this.fallbackMirrorTex,
       emissive: 0x000000,
       emissiveIntensity: 0,
-      roughness: 0.12,
-      metalness: 0.82,
+      roughness: 0.14,
+      metalness: 0.52,
+      envMapIntensity: 0.65,
     });
     const face = new THREE.Mesh(new THREE.PlaneGeometry(0.194, 0.044), glassMat);
+    face.name = 'Interior_Rearview_Mirror_Glass';
     face.position.set(0.0, 1.242, 0.462);
     face.rotation.y = Math.PI; // Faces -Z toward driver eyes
     mirrorGroup.add(face);
     this.interiorMirrorMat = glassMat;
+    this.interiorMirrorMesh = face;
     this.visualRoot.add(mirrorGroup);
   }
 
@@ -456,9 +744,9 @@ export class VehicleAssetAdapter {
     group.name = 'Chassis';
 
     const bodyMat = new THREE.MeshStandardMaterial({
-      color: 0x3b493f,
-      roughness: 0.36,
-      metalness: 0.42,
+      color: VOLVO_240_EXTERIOR_PAINT_HEX,
+      roughness: 0.38,
+      metalness: 0.22,
     });
     const darkMat = new THREE.MeshStandardMaterial({
       color: 0x1b1d20,
@@ -865,6 +1153,8 @@ export class VehicleAssetAdapter {
       headlightFlickerScale?: number;
       rearMirrorThreatGlow?: number;
       applyWorldTransform?: boolean;
+      storyEffects?: StoryVehicleEffects | null;
+      elapsedTimeS?: number;
     },
   ): void {
     const pose = interpolatedPose ?? physics.currPose;
@@ -1049,27 +1339,69 @@ export class VehicleAssetAdapter {
     this.setLocalRotation(m.panels.fuelDoor, _axisY, cockpit.fuelDoorAnim * 1.05);
 
     // 11. Headlights, High Beams, Taillights, Dashboard Backlighting & Interior Dome Light
-    const powered = cockpit.electricalPowered;
-    const flicker = options?.headlightFlickerScale ?? 1;
+    // Narrative StoryVehicleEffects layer applies reversible visual overrides cleanly on top
+    const se = options?.storyEffects ?? null;
+    const tNow = options?.elapsedTimeS ?? 0;
+    const cutoutKeep = se ? Math.max(0, 1 - se.electricalCutout) : 1;
+    const storyHeadlightMult = se ? se.headlightMultiplier : 1;
+    const instFlickerWave =
+      se && se.instrumentFlicker > 0.02
+        ? 1 - se.instrumentFlicker * (0.28 + 0.24 * Math.sin(tNow * 9.5) * Math.cos(tNow * 4.3))
+        : 1;
+    const dashMult = (se ? se.instrumentDimFactor : 1) * instFlickerWave * cutoutKeep;
+
+    const powered = cockpit.electricalPowered && cutoutKeep > 0.08;
+    const flicker = (options?.headlightFlickerScale ?? 1) * storyHeadlightMult;
     const beamOn = powered && cockpit.headlightsMode !== 'off';
     const isHigh = beamOn && cockpit.headlightsMode === 'high';
 
-    const beamIntensity = beamOn ? (isHigh ? 148 : 96) * flicker : 0;
-    const beamAngle = isHigh ? Math.PI / 4.2 : Math.PI / 5.0;
-    const beamDist = isHigh ? 185 : 135;
+    const beamIntensity = beamOn ? (isHigh ? 255 : 168) * flicker : 0;
+    const beamAngle = isHigh ? Math.PI / 3.75 : Math.PI / 4.25;
+    const beamPenumbra = isHigh ? 0.54 : 0.68;
+    const beamDist = isHigh ? 240 : 165;
+    const beamHex = isHigh ? 0xfff7e6 : 0xfff0d4;
+    const targetY = isHigh ? -0.05 : -0.62;
+    const targetZ = isHigh ? 56 : 34;
 
+    this.leftHeadlight.color.setHex(beamHex);
+    this.rightHeadlight.color.setHex(beamHex);
     this.leftHeadlight.intensity = beamIntensity;
     this.rightHeadlight.intensity = beamIntensity;
     this.leftHeadlight.angle = beamAngle;
     this.rightHeadlight.angle = beamAngle;
+    this.leftHeadlight.penumbra = beamPenumbra;
+    this.rightHeadlight.penumbra = beamPenumbra;
     this.leftHeadlight.distance = beamDist;
     this.rightHeadlight.distance = beamDist;
+    this.leftHeadlight.target.position.set(0.52, targetY, targetZ);
+    this.rightHeadlight.target.position.set(-0.52, targetY, targetZ);
+
+    // Near-road wide fill eliminates the dark dead zone right past the front bumper
+    this.headlightNearFill.color.setHex(0xffe9c2);
+    this.headlightNearFill.intensity = beamOn ? (isHigh ? 60 : 48) * flicker : 0;
+
+    // Subtle atmospheric volumetric headlight cones (never blocks road sightline; disabled on Low preset)
+    if (this.leftBeamCone && this.rightBeamCone && this.beamConeMat) {
+      const showVolumetric = beamOn && this.volumetricHeadlightsEnabled && flicker > 0.1;
+      this.leftBeamCone.visible = showVolumetric;
+      this.rightBeamCone.visible = showVolumetric;
+      if (showVolumetric) {
+        this.beamConeMat.uniforms.uColor.value.setHex(beamHex);
+        this.beamConeMat.uniforms.uOpacity.value = (isHigh ? 0.072 : 0.042) * Math.min(1.2, flicker);
+        const coneScaleZ = isHigh ? 1.38 : 1.0;
+        const conePitch = isHigh ? 0.015 : 0.048;
+        this.leftBeamCone.scale.set(1, 1, coneScaleZ);
+        this.rightBeamCone.scale.set(1, 1, coneScaleZ);
+        this.leftBeamCone.rotation.x = conePitch;
+        this.rightBeamCone.rotation.x = conePitch;
+      }
+    }
 
     for (const mesh of this.headlightLensMeshes) {
       const mat = mesh.material as THREE.MeshStandardMaterial;
       if (mat && mat.emissive) {
-        mat.emissive.setHex(0xffe1a0);
-        mat.emissiveIntensity = beamOn ? (isHigh ? 2.6 : 1.7) * flicker : 0;
+        mat.emissive.setHex(beamHex);
+        mat.emissiveIntensity = beamOn ? (isHigh ? 2.8 : 1.85) * flicker : 0;
       }
     }
 
@@ -1078,50 +1410,87 @@ export class VehicleAssetAdapter {
       const mat = mesh.material as THREE.MeshStandardMaterial;
       if (mat && mat.emissive) {
         mat.emissive.setHex(0xd61f1f);
-        mat.emissiveIntensity = brakeLit ? (physics.brakePedal > 0.1 ? 2.0 : 0.7) : 0;
+        mat.emissiveIntensity = brakeLit ? (physics.brakePedal > 0.1 ? 2.1 : 0.72) : 0;
       }
     }
 
-    // Instrument cluster & HVAC legends warm vintage illumination
+    // Instrument cluster & HVAC legends warm vintage illumination (reversible story dimming/flicker)
     const dashLit = powered && (beamOn || cockpit.interiorLightOn);
-    this.dashBacklight.intensity = dashLit ? 0.34 : 0.04;
+    this.dashBacklight.intensity = dashLit ? 0.16 * dashMult : 0.01 * cutoutKeep;
     for (const mat of this.dialBacklightMats) {
-      mat.emissive.setHex(0xb88642);
-      mat.emissiveIntensity = dashLit ? 0.32 : 0.0;
+      mat.emissive.setHex(0xc4944e);
+      mat.emissiveIntensity = dashLit ? 0.36 * dashMult : 0.0;
+    }
+    for (const mat of this.pointerBacklightMats) {
+      mat.emissive.setHex(0xd94426);
+      mat.emissiveIntensity = dashLit ? 0.48 * dashMult : 0.0;
     }
 
-    // Radio display glow
+    // Radio display glow (supports scripted Mile 6 interference without mutating cockpit.radio.power)
+    const radioInterf = se ? se.radioInterference : 0;
+    const radioVisuallyActive =
+      (powered && cockpit.radio.power) || (cutoutKeep > 0.15 && radioInterf > 0.25);
     for (const mat of this.radioDisplayMats) {
-      mat.emissive.setHex(cockpit.radio.cursedStatic ? 0xc22b2b : 0x58a862);
-      mat.emissiveIntensity = powered && cockpit.radio.power ? 0.72 : 0.0;
-    }
-
-    // Warning telltales glow
-    const anyTell =
-      cockpit.telltales.battery ||
-      cockpit.telltales.brake ||
-      cockpit.telltales.highBeam ||
-      cockpit.telltales.fuelLow ||
-      cockpit.telltales.coolantHot ||
-      cockpit.telltales.hazard;
-    for (const mat of this.telltaleMats) {
       mat.emissive.setHex(
-        cockpit.telltales.coolantHot || cockpit.telltales.brake
-          ? 0xd93025
-          : cockpit.telltales.highBeam
-            ? 0x3b82f6
-            : 0xe69f28,
+        cockpit.radio.cursedStatic || radioInterf > 0.3 ? 0xc86438 : 0x58a862,
       );
-      mat.emissiveIntensity = powered && anyTell ? 0.85 : 0.0;
+      const radioFlick =
+        radioInterf > 0.25 ? 0.6 + Math.sin(tNow * 11.2) * 0.25 * radioInterf : 1;
+      mat.emissiveIntensity = radioVisuallyActive ? 0.72 * radioFlick * cutoutKeep : 0.0;
     }
 
-    // Interior dome light
-    this.domeLight.intensity = cockpit.interiorLightOn ? 0.95 : 0.0;
+    // Warning telltales stay dark smoked lenses during normal cruising and illuminate ONLY on genuine active warning or high-beam indicator
+    const activeWarningTell =
+      cockpit.telltales.coolantHot ||
+      cockpit.telltales.fuelLow ||
+      cockpit.telltales.hazard ||
+      (cockpit.telltales.battery && !cockpit.ignitionOn) ||
+      (cockpit.telltales.brake && cockpit.handbrakeEngaged) ||
+      (se !== null && se.electricalCutout > 0.35);
+    const highBeamTell = cockpit.telltales.highBeam && beamOn;
+    const tellLit = activeWarningTell || highBeamTell;
+    const tellHex =
+      cockpit.telltales.coolantHot || (se && se.electricalCutout > 0.35)
+        ? 0xd93025
+        : highBeamTell && !activeWarningTell
+          ? 0x3b82f6
+          : 0xd98a26;
+    for (const mat of this.telltaleMats) {
+      mat.color.setHex(tellLit ? tellHex : 0x22252a);
+      mat.emissive.setHex(tellHex);
+      mat.emissiveIntensity = tellLit ? 0.62 * Math.max(0.2, cutoutKeep) : 0.0;
+    }
 
-    // Rearview mirror supernatural threat reflection tint (Mile 6/10/11)
+    // Interior dome light (respects manual toggle + subtle Mile 7/11 narrative pulse)
+    const storyDomeBoost = se ? se.interiorLightPulse * 0.55 : 0;
+    this.domeLight.intensity = cockpit.interiorLightOn
+      ? 0.95 * cutoutKeep
+      : storyDomeBoost * cutoutKeep;
+
+    // Interior windshield condensation & fictional frost perimeter layer
+    if (this.windshieldFxMesh && this.windshieldFxMat) {
+      const frost = se ? se.windshieldFrost : 0;
+      const cond = se ? se.windshieldCondensation : 0;
+      const useFrost = frost >= cond && frost > 0.04;
+      const strength = useFrost ? frost : cond;
+      if (strength > 0.04) {
+        const targetTex = useFrost ? this.windshieldFrostTex : this.windshieldCondTex;
+        if (this.windshieldFxMat.map !== targetTex) {
+          this.windshieldFxMat.map = targetTex;
+          this.windshieldFxMat.needsUpdate = true;
+        }
+        this.windshieldFxMesh.visible = true;
+        this.windshieldFxMat.opacity = Math.min(useFrost ? 0.62 : 0.42, strength * 0.65);
+      } else {
+        this.windshieldFxMesh.visible = false;
+        this.windshieldFxMat.opacity = 0;
+      }
+    }
+
+    // Rearview mirror subtle atmospheric reflection tint
     if (this.interiorMirrorMat) {
       const threat = options?.rearMirrorThreatGlow ?? 0;
-      this.interiorMirrorMat.emissive.setHex(0x881118);
+      this.interiorMirrorMat.emissive.setHex(0x6b1b22);
       this.interiorMirrorMat.emissiveIntensity = threat;
     }
   }
@@ -1198,9 +1567,13 @@ export class VehicleAssetAdapter {
     this.headlightLensMeshes.length = 0;
     this.taillightRedMeshes.length = 0;
     this.dialBacklightMats.length = 0;
+    this.pointerBacklightMats.length = 0;
     this.radioDisplayMats.length = 0;
     this.telltaleMats.length = 0;
     this.interiorMirrorMat = null;
+    this.interiorMirrorMesh = null;
+    this.fallbackMirrorTex?.dispose();
+    this.fallbackMirrorTex = null;
     this.tripCanvas = null;
     this.tripTexture = null;
     this.lastTripDisplayKey = '';
@@ -1244,6 +1617,36 @@ export class VehicleAssetAdapter {
     if (this.disposed) return;
     this.disposed = true;
     this.clearVisualRoot();
+    if (this.leftBeamCone) {
+      this.root.remove(this.leftBeamCone);
+      this.leftBeamCone.geometry.dispose();
+      this.leftBeamCone = null;
+    }
+    if (this.rightBeamCone) {
+      this.root.remove(this.rightBeamCone);
+      this.rightBeamCone = null;
+    }
+    this.beamConeMat?.dispose();
+    this.beamConeMat = null;
+    if (this.underbodyShadowMesh) {
+      this.root.remove(this.underbodyShadowMesh);
+      this.underbodyShadowMesh.geometry.dispose();
+      (this.underbodyShadowMesh.material as THREE.Material).dispose();
+      this.underbodyShadowMesh = null;
+    }
+    this.underbodyShadowTex?.dispose();
+    this.underbodyShadowTex = null;
+    if (this.windshieldFxMesh) {
+      this.root.remove(this.windshieldFxMesh);
+      this.windshieldFxMesh.geometry.dispose();
+      this.windshieldFxMesh = null;
+    }
+    this.windshieldFxMat?.dispose();
+    this.windshieldFxMat = null;
+    this.windshieldCondTex?.dispose();
+    this.windshieldCondTex = null;
+    this.windshieldFrostTex?.dispose();
+    this.windshieldFrostTex = null;
     this.disposeSubtree(this.interactionRoot);
     this.disposeSubtree(this.diagnosticsRoot);
     this.interactionHitboxes.length = 0;

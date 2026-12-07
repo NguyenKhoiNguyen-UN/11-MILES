@@ -19,7 +19,8 @@ export type OneShotAction =
   | 'interact'
   | 'toggle_exterior_cam'
   | 'toggle_inventory'
-  | 'skip_opening';
+  | 'skip_opening'
+  | 'skip_cinematic';
 
 export interface DrivingInputFrame {
   accelerate: boolean;
@@ -54,6 +55,7 @@ export interface InputRouterCallbacks {
   getControlLocks: () => VehicleControlLocks;
   isMenuState: () => boolean;
   isOpeningState?: () => boolean;
+  isCinematicState?: () => boolean;
   isPaused: () => boolean;
   onAction: (action: OneShotAction) => void;
   onCabinCanvasClick?: (ndcX: number, ndcY: number) => void;
@@ -348,6 +350,11 @@ export class InputRouter {
 
     if (this.callbacks.isOpeningState?.() && !repeat && (code === 'Space' || code === 'Enter')) {
       this.callbacks.onAction('skip_opening');
+      return true;
+    }
+
+    if (this.callbacks.isCinematicState?.() && !repeat && (code === 'Space' || code === 'Enter')) {
+      this.callbacks.onAction('skip_cinematic');
       return true;
     }
 
