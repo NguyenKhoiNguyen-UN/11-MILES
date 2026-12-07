@@ -1,78 +1,81 @@
-
 <!doctype html>
 <html lang="vi">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>11 MILES</title>
+
+    <title>11 Dặm Đường — VHS Horror</title>
+
     <meta
       name="description"
       content="Trò chơi kinh dị lái xe góc nhìn thứ nhất theo truyền thuyết 11 Dặm Đường với đồ họa băng từ VHS 1994."
     />
+
     <meta property="og:title" content="11 Dặm Đường — VHS Horror" />
+
     <meta
       property="og:description"
       content="Trò chơi kinh dị lái xe góc nhìn thứ nhất theo truyền thuyết 11 Dặm Đường với đồ họa băng từ VHS 1994."
     />
+
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
+
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+
     <link
       href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600;700&family=Oswald:wght@500;700&family=VT323&display=swap"
       rel="stylesheet"
     />
 
+    <link
+      rel="preload"
+      href="%BASE_URL%assets/FluxStudio_Intro_Final_1080p60.mp4"
+      as="video"
+      type="video/mp4"
+    />
+
     <style>
-      html, body {
+      html,
+      body {
+        width: 100%;
+        height: 100%;
         margin: 0;
+        padding: 0;
+        overflow: hidden;
         background: #000;
       }
 
       #flux-intro {
         position: fixed;
         inset: 0;
+        width: 100%;
+        height: 100%;
         z-index: 2147483647;
         background: #000;
-        display: flex;
-        align-items: center;
-        justify-content: center;
         overflow: hidden;
         opacity: 1;
         transition: opacity 400ms ease-in-out;
       }
 
       #flux-intro-video {
+        position: absolute;
+        inset: 0;
         display: block;
         width: 100%;
         height: 100%;
-        object-fit: contain;
+        object-fit: cover;
+        object-position: center;
         background: #000;
+        border: none;
+        outline: none;
         pointer-events: none;
       }
 
-      #flux-intro-start {
-        position: absolute;
-        left: 50%;
-        top: 50%;
-        transform: translate(-50%, -50%);
-        padding: 16px 24px;
-        border: none;
-        background: transparent;
-        color: #aaa;
-        font-family: "IBM Plex Mono", monospace;
-        font-size: 14px;
-        letter-spacing: 2px;
-        cursor: pointer;
-        transition: color 200ms ease;
-      }
-
-      #flux-intro-start:hover {
-        color: #fff;
-      }
-
-      #flux-intro-start[hidden] {
-        display: none !important;
+      #flux-intro.finished {
+        opacity: 0;
+        pointer-events: none;
       }
     </style>
   </head>
@@ -86,26 +89,20 @@
     <div id="flux-intro">
       <video
         id="flux-intro-video"
-        src="%BASE_URL%assets/flux-intro.mp4"
+        src="%BASE_URL%assets/FluxStudio_Intro_Final_1080p60.mp4"
         preload="auto"
         playsinline
         disablepictureinpicture
         disableremoteplayback
       ></video>
-
-      <button id="flux-intro-start" hidden>
-        NHẤN ĐỂ BẮT ĐẦU
-      </button>
     </div>
 
     <script type="module">
       const intro = document.getElementById("flux-intro");
       const video = document.getElementById("flux-intro-video");
-      const start = document.getElementById("flux-intro-start");
 
       let finished = false;
       let watchdog = null;
-      let awaitingInteraction = false;
 
       function clearWatchdog() {
         clearTimeout(watchdog);
@@ -114,7 +111,7 @@
       function startWatchdog() {
         clearWatchdog();
 
-        if (!finished && !awaitingInteraction) {
+        if (!finished) {
           watchdog = setTimeout(finishIntro, 15000);
         }
       }
@@ -124,16 +121,15 @@
 
         finished = true;
         clearWatchdog();
+
         video.pause();
-        start.hidden = true;
 
         try {
-          // Khoi chay game sau khi intro ket thuc.
           await import("/src/main.tsx");
         } catch (error) {
           console.error("Game initialization failed:", error);
         } finally {
-          intro.style.opacity = "0";
+          intro.classList.add("finished");
 
           setTimeout(() => {
             intro.remove();
@@ -142,26 +138,24 @@
       }
 
       async function playIntro() {
-        if (finished) return;
-
-        awaitingInteraction = false;
-        start.hidden = true;
         startWatchdog();
 
-        try {
-          video.muted = false;
-          video.volume = 1;
+        video.volume = 1;
+        video.muted = false;
 
+        try {
+          // Uu tien tu dong phat co am thanh.
           await video.play();
         } catch (error) {
-          clearWatchdog();
-
           if (finished) return;
 
-          if (error.name === "NotAllowedError") {
-            awaitingInteraction = true;
-            start.hidden = false;
-          } else {
+          try {
+            // Neu trinh duyet chan am thanh,
+            // tu dong phat intro o che do tat tieng.
+            video.muted = true;
+            await video.play();
+          } catch (fallbackError) {
+            console.error("Intro playback failed:", fallbackError);
             finishIntro();
           }
         }
@@ -172,8 +166,6 @@
       video.addEventListener("playing", clearWatchdog);
       video.addEventListener("waiting", startWatchdog);
       video.addEventListener("stalled", startWatchdog);
-
-      start.addEventListener("click", playIntro);
 
       if (video.error) {
         finishIntro();
