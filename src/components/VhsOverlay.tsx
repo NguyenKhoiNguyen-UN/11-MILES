@@ -1,6 +1,8 @@
 import React from 'react';
 import type { StoryVisualEffects } from '../story/storyDirector';
 
+import { getUiCopy, type AppLanguage, type SubtitleSize } from '../core/localization';
+
 interface VhsOverlayProps {
   glitch: number;
   sanity: number;
@@ -11,6 +13,11 @@ interface VhsOverlayProps {
   vhsIntensity: number;
   webglVhsActive?: boolean;
   reducedEffects?: boolean;
+  reducedMotion?: boolean;
+  disableFlashing?: boolean;
+  subtitleSize?: SubtitleSize;
+  highContrastPrompts?: boolean;
+  language?: AppLanguage;
   storyVisual?: StoryVisualEffects | null;
   cinematicActive?: boolean;
   cinematicSubtitle?: { en: string; vi: string } | null;
@@ -27,14 +34,20 @@ export const VhsOverlay: React.FC<VhsOverlayProps> = ({
   vhsIntensity,
   webglVhsActive = false,
   reducedEffects = false,
+  reducedMotion = false,
+  disableFlashing = false,
+  subtitleSize = 'medium',
+  highContrastPrompts = false,
+  language = 'vi',
   storyVisual = null,
   cinematicActive = false,
   cinematicSubtitle = null,
   subtitlesEnabled = true,
   onSkipCinematic,
 }) => {
+  const copy = getUiCopy(language);
   const clampedIntensity = Math.max(0, Math.min(1, vhsIntensity));
-  const reducedScale = reducedEffects ? 0.5 : 1.0;
+  const reducedScale = reducedEffects || disableFlashing ? 0.5 : 1.0;
 
   // Authoritative Phase 05 story visual overrides (strictly bounded, zero rapid flashing)
   const storyObscurity = isPlaying && storyVisual ? Math.max(0, Math.min(1, storyVisual.visionObscurity)) : 0;
@@ -42,10 +55,10 @@ export const VhsOverlay: React.FC<VhsOverlayProps> = ({
   const storyRedClimax = isPlaying && storyVisual ? Math.max(0, Math.min(1, storyVisual.redClimaxIntensity)) : 0;
   const storyVhsPulse = isPlaying && storyVisual ? Math.max(0, Math.min(1, storyVisual.vhsDisturbance)) : 0;
 
-  // Combine legacy eyesClosed (only if explicitly active) with automated Mile 9 cinematic obscurity
+  // Automated Mile 9 cinematic obscurity only (zero manual close-eyes-to-autopilot)
   const obscurityAlpha = isPlaying
     ? Math.min(
-        reducedEffects ? 0.72 : 0.94,
+        reducedEffects || disableFlashing ? 0.72 : 0.94,
         Math.max(storyObscurity, eyesClosed ? 0.92 : 0),
       )
     : 0;
@@ -53,13 +66,25 @@ export const VhsOverlay: React.FC<VhsOverlayProps> = ({
   // Controlled Mile 11 crimson horizon bloom — never solid red, never rapid flashing, works even with VHS OFF
   const effectiveRedAlpha = isPlaying
     ? Math.min(
-        reducedEffects ? 0.24 : 0.42,
+        reducedEffects || disableFlashing ? 0.2 : 0.42,
         Math.max(storyRedClimax * 0.42, redLightProximity > 0.25 ? (redLightProximity - 0.25) * 0.26 : 0),
       )
     : 0;
 
   const combinedGlitch = Math.min(1, Math.max(glitch * 0.55, storyVhsPulse));
-  const glitchActive = vhsEnabled && combinedGlitch > 0.26 && clampedIntensity > 0.05 && !reducedEffects;
+  const glitchActive =
+    vhsEnabled &&
+    combinedGlitch > 0.26 &&
+    clampedIntensity > 0.05 &&
+    !reducedEffects &&
+    !disableFlashing &&
+    !reducedMotion;
+  const subtitleCls =
+    subtitleSize === 'large'
+      ? 'text-sm md:text-base'
+      : subtitleSize === 'small'
+        ? 'text-[11px] md:text-xs'
+        : 'text-xs md:text-sm';
 
   return (
     <div className="pointer-events-none fixed inset-0 z-10 overflow-hidden">
@@ -116,12 +141,18 @@ export const VhsOverlay: React.FC<VhsOverlayProps> = ({
       {/* Restrained Narrative Subtitle (Optional via Accessibility Subtitles toggle) */}
       {isPlaying && subtitlesEnabled && cinematicSubtitle && (
         <div className="absolute bottom-24 left-1/2 -translate-x-1/2 z-20 max-w-2xl px-4 text-center">
-          <div className="bg-[#07090d]/82 border border-[#e5e2d9]/18 px-5 py-2.5">
-            <p className="font-mono-hud text-xs md:text-sm text-[#f0ede4] tracking-wide leading-relaxed">
-              {cinematicSubtitle.vi}
+          <div
+            className={`px-5 py-2.5 ${
+              highContrastPrompts
+                ? 'bg-black border-2 border-amber-300 text-white'
+                : 'bg-[#07090d]/82 border border-[#e5e2d9]/18'
+            }`}
+          >
+            <p className={`font-mono-hud ${subtitleCls} text-[#f0ede4] tracking-wide leading-relaxed`}>
+              {language === 'en' ? cinematicSubtitle.en : cinematicSubtitle.vi}
             </p>
             <p className="font-mono-hud text-[11px] text-[#9e998c] mt-0.5 tracking-wide">
-              {cinematicSubtitle.en}
+              {language === 'en' ? cinematicSubtitle.vi : cinematicSubtitle.en}
             </p>
           </div>
         </div>
@@ -131,7 +162,7 @@ export const VhsOverlay: React.FC<VhsOverlayProps> = ({
       {isPlaying && cinematicActive && onSkipCinematic && (
         <div className="pointer-events-auto absolute bottom-6 right-6 z-30 flex items-center gap-3">
           <span className="hidden sm:inline font-mono-hud text-[11px] text-[#b8b3a6] tracking-wider bg-[#080a0e]/85 border border-[#e5e2d9]/16 px-3 py-1.5">
-            TỰ ĐỘNG GIỮ LÁI · ĐIỀU KHIỂN ĐANG KHÓA
+            {copy.hud.autopilotActive}
           </span>
           <button
             type="button"
@@ -142,7 +173,7 @@ export const VhsOverlay: React.FC<VhsOverlayProps> = ({
             }}
             className="px-3.5 py-2 bg-[#0b0e13]/92 border border-[#e5e2d9]/35 hover:border-[#f0c774] text-[#f0ede4] font-mono-hud text-xs tracking-wider transition-colors cursor-pointer"
           >
-            Bỏ qua cảnh phim [SPACE]
+            {copy.hud.skipCinematic}
           </button>
         </div>
       )}
@@ -167,8 +198,10 @@ export const VhsOverlay: React.FC<VhsOverlayProps> = ({
             </div>
           )}
 
-          {/* Subtle Rolling VHS Tracking Band */}
-          <div className="vhs-tracking-line absolute left-0 right-0 h-8 bg-gradient-to-b from-transparent via-white/[0.025] to-transparent" />
+          {/* Subtle Rolling VHS Tracking Band (disabled when Reduced Motion is active) */}
+          {!reducedMotion && (
+            <div className="vhs-tracking-line absolute left-0 right-0 h-8 bg-gradient-to-b from-transparent via-white/[0.025] to-transparent" />
+          )}
 
           {/* Restrained Scanlines (never hides 3D materials or road readability) */}
           <div className="vhs-scanlines absolute inset-0 opacity-40" />

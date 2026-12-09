@@ -1,8 +1,24 @@
 import type {
+  AudioDiagnosticsSnapshot,
+  AudioOutputMode,
+} from '../audio/audioTypes';
+import type {
   GraphicsQualityPreset,
   RenderTelemetrySnapshot,
   VhsEffectConfig,
 } from '../rendering/graphicsPresets';
+import type { BenchmarkSummarySnapshot } from '../rendering/performanceBenchmark';
+import type { SharedVolvoAssetStats } from '../vehicle/sharedVolvoAsset';
+import type { AssetRuntimeDiagnosticsSnapshot } from '../assets/assetManager';
+import type { WorldAssetStreamerStats } from '../assets/worldAssetStreamer';
+import type { WorldPartitionDiagnostics } from '../world/worldPartition';
+import type { LevelStreamingDiagnostics } from '../world/levelStreamingController';
+import type { PredictivePrefetchDiagnostics } from '../world/predictivePrefetcher';
+import type { SceneTransactionDiagnostics } from '../runtime/sceneTransactionManager';
+import type { RenderingOptimizationDiagnostics } from '../game/scene3d';
+import type { CheckpointDiagnostics } from './checkpoint';
+import type { KeyBindingMap } from './keybindings';
+import type { AppLanguage, SubtitleSize } from './localization';
 
 export type GameMode = 'STORY';
 
@@ -18,6 +34,8 @@ export type GameStateId =
   | 'STORY_CINEMATIC'
   | 'FINAL_STRETCH'
   | 'ENDING'
+  | 'EPILOGUE'
+  | 'CREDITS'
   | 'RESULTS'
   | 'FAILED';
 
@@ -47,10 +65,28 @@ export interface AccessibilitySettings {
   skipVisionLossSequences: boolean;
   reducedEffects: boolean;
   masterVolume: number; // 0..1
+  musicVolume?: number; // 0..1
+  environmentVolume?: number; // 0..1
+  vehicleVolume?: number; // 0..1
+  radioVolume?: number; // 0..1
+  uiVolume?: number; // 0..1
+  reducedAudioIntensity?: boolean;
+  audioOutputMode?: AudioOutputMode;
   muted: boolean;
   graphicsQuality: GraphicsQualityPreset;
   adaptiveResolution?: boolean;
   manualRenderScale?: number; // 0.65..1.0
+  // Phase 08 Accessibility, Language, Controls & Comfort
+  language?: AppLanguage;
+  subtitleSize?: SubtitleSize;
+  reducedMotion?: boolean;
+  disableFlashing?: boolean;
+  brightnessGamma?: number; // 0.75..1.35
+  highContrastPrompts?: boolean;
+  showRouteProgressText?: boolean; // Off by default
+  mouseSensitivity?: number; // 0.3..2.2
+  invertLookY?: boolean;
+  keyBindings?: KeyBindingMap;
 }
 
 export interface PersistedUserPrefs {
@@ -230,4 +266,35 @@ export interface EngineDiagnostics {
   vhsEnabled?: boolean;
   // Phase 06 Rendering, Post-Processing & Performance Telemetry
   renderTelemetry?: RenderTelemetrySnapshot;
+  // Phase 07 Spatial Audio & Acoustics Telemetry
+  audioDiagnostics?: AudioDiagnosticsSnapshot;
+  // Phase 08 Ending, Input, Accessibility & Lifecycle Diagnostics
+  inputContext?: string;
+  finalStretchProgress?: number; // 0..1
+  endingStage?: string;
+  endingTriggerCount?: number;
+  cinematicTimeS?: number;
+  cinematicSkipped?: boolean;
+  pauseReason?: string | null;
+  pointerLockStatus?: string;
+  recoveryCount?: number;
+  checkpointValid?: boolean;
+  language?: AppLanguage;
+  // Phase 09 Performance Engineering, Unified Volvo 240 & Exterior Mirror Diagnostics
+  prepVehicleAssetSource?: string;
+  sharedVolvoStats?: SharedVolvoAssetStats;
+  benchmarkSummary?: BenchmarkSummarySnapshot;
+  webglContextLost?: boolean;
+  debugPolicyDiagnosticBuild?: boolean;
+  // Phase 10.2.2-A Asset Runtime Infrastructure Diagnostics
+  assetRuntimeDiagnostics?: AssetRuntimeDiagnosticsSnapshot;
+  worldAssetStreaming?: WorldAssetStreamerStats;
+  // Phase 10.2.2-A4 World Streaming, Transactional Loading & Checkpoint Diagnostics
+  worldPartition?: WorldPartitionDiagnostics;
+  levelStreaming?: LevelStreamingDiagnostics;
+  predictivePrefetch?: PredictivePrefetchDiagnostics;
+  sceneTransactions?: SceneTransactionDiagnostics;
+  checkpointDiagnostics?: CheckpointDiagnostics;
+  // Phase 10.2.2-A5 Rendering Optimization Diagnostics (FRE-09..FRE-18, FRE-23)
+  renderingOptimization?: RenderingOptimizationDiagnostics;
 }

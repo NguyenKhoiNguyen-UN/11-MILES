@@ -2,15 +2,57 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { AdaptiveResolutionController } from '../rendering/adaptiveResolution';
 import {
+  DEFAULT_BOOT_QUALITY_PRESET,
   DEFAULT_VHS_EFFECT_CONFIG,
   detectWebGLCapabilities,
   getGraphicsPresetSpec,
+  resolveExplicitShadowMapSize,
   type GraphicsQualityPreset,
   type RenderTelemetrySnapshot,
   type VhsEffectConfig,
   type WebGLCapabilityReport,
 } from '../rendering/graphicsPresets';
+import {
+  PerformanceBenchmarkRecorder,
+  WebGL2GpuTimer,
+  type BenchmarkFrameSample,
+  type BenchmarkSummarySnapshot,
+} from '../rendering/performanceBenchmark';
+import {
+  VehicleMirrorSystem,
+  type VehicleMirrorsTelemetry,
+} from '../rendering/vehicleMirrorSystem';
 import { VhsPostProcessPipeline } from '../rendering/vhsPostProcess';
+import {
+  ConservativeFrustumCuller,
+  extractFrustumPlanesFromCamera,
+  type FrustumCullerDiagnostics,
+  type RenderVisibilityPassId,
+} from '../rendering/frustumCuller';
+import {
+  ConservativeOcclusionCuller,
+  type OcclusionCandidateDescriptor,
+  type OcclusionCullerDiagnostics,
+} from '../rendering/occlusionCuller';
+import {
+  ShaderPrewarmer,
+  type ShaderPrewarmerDiagnostics,
+  type ShaderPrewarmResult,
+} from '../rendering/shaderPrewarmer';
+import {
+  SafeMaterialSorter,
+  type MaterialSorterDiagnostics,
+} from '../rendering/materialSorter';
+import {
+  ShadowCasterCuller,
+  type ShadowCasterCullerDiagnostics,
+} from '../rendering/shadowCasterCuller';
+import type { GpuUploadSchedulerDiagnostics } from '../rendering/gpuUploadScheduler';
+import type { SpatialHashDiagnostics } from '../world/spatialHashIndex';
+import type { ChunkBvhRegistryDiagnostics } from '../world/bvhIndex';
+import type { GpuInstancingDiagnostics } from '../rendering/gpuInstancingManager';
+import type { StaticBatchingDiagnostics } from '../rendering/staticBatchingManager';
+import type { HlodManagerDiagnostics } from '../assets/hlodManager';
 import { AtmosphericEntitySystem } from '../story/entitySystem';
 import type { StoryDirectorFrame } from '../story/storyDirector';
 import type { CockpitState } from '../vehicle/cockpitState';
@@ -26,6 +68,7 @@ import {
   WorldChunkStreamer,
   type StreamingDiagnostics,
 } from '../world/chunkStreamer';
+import type { AssetManager } from '../assets/assetManager';
 import type { ProceduralWorldRoute } from '../world/routeGenerator';
 import { WorldAssetLibrary } from '../world/worldAssetLibrary';
 import type { BlendedWorldEnvironment } from '../world/worldEnvironment';
@@ -91,6 +134,20 @@ export interface Phase06RenderContext {
   reducedEffects: boolean;
 }
 
+export interface RenderingOptimizationDiagnostics {
+  readonly frustumCulling: FrustumCullerDiagnostics;
+  readonly occlusionCulling: OcclusionCullerDiagnostics;
+  readonly spatialHash: SpatialHashDiagnostics | null;
+  readonly bvh: ChunkBvhRegistryDiagnostics | null;
+  readonly instancing: GpuInstancingDiagnostics | null;
+  readonly staticBatching: StaticBatchingDiagnostics | null;
+  readonly hlod: HlodManagerDiagnostics | null;
+  readonly shaderPrewarming: ShaderPrewarmerDiagnostics;
+  readonly materialSorting: MaterialSorterDiagnostics;
+  readonly shadowCasterCulling: ShadowCasterCullerDiagnostics;
+  readonly gpuUpload: GpuUploadSchedulerDiagnostics | null;
+}
+
 export class ElevenMilesScene {
   public readonly isSoftwareGl: boolean;
   public readonly capabilities: WebGLCapabilityReport;
@@ -102,17 +159,34 @@ export class ElevenMilesScene {
   private textures: ProceduralTextureSet;
   private envRT: THREE.WebGLRenderTarget;
 
-  // Phase 06 Modular VHS Post-Process, Adaptive Resolution & Preset-Scaled Rearview Mirror
+  // Phase 06/09 Modular VHS Post-Process, Adaptive Resolution, Three-Mirror System & Benchmark Profiler
   private vhsPipeline: VhsPostProcessPipeline;
   private adaptiveRes: AdaptiveResolutionController;
-  private activeQuality: GraphicsQualityPreset = 'high';
-  private mirrorRT: THREE.WebGLRenderTarget | null = null;
-  private mirrorCamera: THREE.PerspectiveCamera;
-  private mirrorUpdateAccS = 0;
-  private mirrorPassActive = false;
+  // Phase 10.2.2-A5 Rendering Optimization Subsystems (FRE-09, FRE-10, FRE-16, FRE-17, FRE-18)
+  public readonly frustumCuller: ConservativeFrustumCuller;
+  public readonly occlusionCuller: ConservativeOcclusionCuller;
+  public readonly shaderPrewarmer: ShaderPrewarmer;
+  public readonly materialSorter: SafeMaterialSorter;
+  public readonly shadowCasterCuller: ShadowCasterCuller;
+  public readonly mirrorSystem: VehicleMirrorSystem;
+  private readonly benchmarkRecorder = new PerformanceBenchmarkRecorder(1800);
+  private readonly gpuTimer: WebGL2GpuTimer;
+  private activeQuality: GraphicsQualityPreset = DEFAULT_BOOT_QUALITY_PRESET;
   private lastRenderPerfMs = 0;
   private lastDrawCalls = 0;
   private lastRenderedTriangles = 0;
+  private lastStreamingCpuMs = 0;
+  private lastRenderCpuMs = 0;
+  private lastGpuMs: number | null = null;
+  private lastFrameMirrorUpdates = 0;
+  private lastFrameShadowUpdates = 0;
+  private lastShadowX = Number.NaN;
+  private lastShadowZ = Number.NaN;
+  private lastShadowYaw = Number.NaN;
+  private shadowAccS = 0;
+  private shadowUpdatesInWindow = 0;
+  private shadowWindowS = 0;
+  private shadowUpdatesPerSec = 0;
 
   // Lighting
   private fog: THREE.FogExp2;
@@ -123,6 +197,7 @@ export class ElevenMilesScene {
   // Phase 04 Authoritative Procedural World Asset Library & 93-Chunk Streamer
   private worldLibrary: WorldAssetLibrary;
   private chunkStreamer: WorldChunkStreamer | null = null;
+  private assetManager: AssetManager | null = null;
 
   // Phase 05 Modular Atmospheric EntitySystem (owns all story silhouettes & mirror/cabin anomalies)
   public readonly entitySystem: AtmosphericEntitySystem;
@@ -162,10 +237,12 @@ export class ElevenMilesScene {
   private headSpringY = 0;
   private idleTime = 0;
 
-  // Context loss flag
+  // Context loss flag & hooks
   private contextLost = false;
   private onContextLostBound: (e: Event) => void;
   private onContextRestoredBound: () => void;
+  private onContextLostHook: (() => void) | null = null;
+  private onContextRestoredHook: (() => void) | null = null;
   private resizeObserver: ResizeObserver;
   private onResizeCallback: ((w: number, h: number) => void) | null = null;
 
@@ -183,6 +260,10 @@ export class ElevenMilesScene {
     this.renderer.toneMappingExposure = 1.12;
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = !this.isSoftwareGl;
+    this.gpuTimer = new WebGL2GpuTimer(this.renderer.getContext());
+    this.benchmarkRecorder.setGpuTimerState(this.gpuTimer.getStatus(), 0);
 
     this.adaptiveRes = new AdaptiveResolutionController({
       enabled: !this.isSoftwareGl,
@@ -209,7 +290,16 @@ export class ElevenMilesScene {
       Math.max(1, drawSize.y),
       { useHalfFloat: this.capabilities.halfFloatRenderTargetSupported && !this.isSoftwareGl },
     );
-    this.mirrorCamera = new THREE.PerspectiveCamera(36, 4.0, 0.45, 78);
+    this.mirrorSystem = new VehicleMirrorSystem({ isSoftwareGl: this.isSoftwareGl });
+
+    // Phase 10.2.2-A5 Rendering Optimization Pipeline attached to the single WebGLRenderer
+    this.frustumCuller = new ConservativeFrustumCuller({ enabled: true, conservativeMarginM: 0.25 });
+    this.occlusionCuller = new ConservativeOcclusionCuller({ enabled: true });
+    this.occlusionCuller.attachWebGLContext(this.renderer.getContext());
+    this.shaderPrewarmer = new ShaderPrewarmer({ renderer: this.renderer });
+    this.materialSorter = new SafeMaterialSorter({ enabled: true });
+    this.materialSorter.attachRenderer(this.renderer);
+    this.shadowCasterCuller = new ShadowCasterCuller({ enabled: true, conservativeMarginM: 0.75 });
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color('#091321');
@@ -280,16 +370,14 @@ export class ElevenMilesScene {
     this.vehicleAdapter.root.rotation.y = Math.PI;
     this.carRig.add(this.vehicleAdapter.root);
 
-    // Parent driver-eye & rearview mirror cameras directly to vehicleAdapter.root (+Z forward inside chassis)
+    // Parent driver-eye camera directly to vehicleAdapter.root (+Z forward inside chassis)
     this.camera.rotation.order = 'YXZ';
     this.vehicleAdapter.root.add(this.camera);
     this.camera.position.set(0.37, 1.135, -0.045);
     this.camera.rotation.set(0, Math.PI, 0);
 
-    // Rearview mirror camera sits near top of rear window looking straight backward (-Z in chassis frame)
-    this.mirrorCamera.position.set(0.0, 1.24, -1.15);
-    this.mirrorCamera.rotation.set(0, 0, 0);
-    this.vehicleAdapter.root.add(this.mirrorCamera);
+    // Bind initial fallback mirror meshes until Volvo240.glb finishes loading
+    this.bindMirrorMeshesFromVehicle();
 
     // Phase 05 Atmospheric EntitySystem (world silhouettes + non-destructive cabin mirror/shadow overlays)
     this.entitySystem = new AtmosphericEntitySystem();
@@ -358,24 +446,43 @@ export class ElevenMilesScene {
     this.inspectNightRoad.visible = false;
     this.inspectScene.add(this.inspectNightRoad);
 
-    // Load supplied high-detail Volvo240.glb preserving 100% geometry & textures
+    // Load supplied high-detail Volvo240.glb preserving 100% geometry & textures (via shared singleton cache)
     void this.vehicleAdapter.load().then((report) => {
-      this.applyGraphicsPreset('high');
+      this.bindMirrorMeshesFromVehicle();
+      this.applyGraphicsPreset(this.activeQuality);
       this.onVehicleLoadedCallback?.(report);
     });
 
-    // Pre-warm shaders on GPU
+    // Pre-warm shaders through bounded FRE-16 ShaderPrewarmer
     if (!this.isSoftwareGl) {
-      this.renderer.compile(this.scene, this.camera);
+      void this.shaderPrewarmer.prewarm({
+        mapId: 'MAP_JOURNEY_11M',
+        preset: this.activeQuality,
+        scene: this.scene,
+        camera: this.camera,
+      });
     }
 
-    // WebGL context loss listeners
+    // WebGL context loss listeners with safe simulation/audio/A5 GPU recovery hooks
     this.onContextLostBound = (e: Event) => {
       e.preventDefault();
       this.contextLost = true;
+      this.occlusionCuller.handleContextLost();
+      this.shaderPrewarmer.handleContextLost();
+      this.assetManager?.gpuUploadScheduler.handleContextLost();
+      this.onContextLostHook?.();
     };
     this.onContextRestoredBound = () => {
       this.contextLost = false;
+      this.occlusionCuller.attachWebGLContext(this.renderer.getContext());
+      this.shaderPrewarmer.attachRenderer(this.renderer);
+      this.materialSorter.attachRenderer(this.renderer);
+      this.assetManager?.gpuUploadScheduler.attachRenderer(this.renderer);
+      this.assetManager?.gpuUploadScheduler.handleContextRestored();
+      this.renderer.shadowMap.needsUpdate = this.renderer.shadowMap.enabled;
+      this.applyGraphicsPreset(this.activeQuality);
+      void this.prewarmActiveSceneShaders('MAP_JOURNEY_11M', this.activeQuality);
+      this.onContextRestoredHook?.();
     };
     this.renderer.domElement.addEventListener('webglcontextlost', this.onContextLostBound);
     this.renderer.domElement.addEventListener('webglcontextrestored', this.onContextRestoredBound);
@@ -391,6 +498,7 @@ export class ElevenMilesScene {
     route: ProceduralWorldRoute,
     quality: GraphicsQualityPreset = 'high',
     initialRouteS = 0,
+    assetManager?: AssetManager,
   ): void {
     if (this.chunkStreamer) {
       this.scene.remove(this.chunkStreamer.worldRoot);
@@ -398,30 +506,87 @@ export class ElevenMilesScene {
       this.chunkStreamer = null;
     }
 
+    if (assetManager) {
+      this.assetManager = assetManager;
+    }
+
     this.chunkStreamer = new WorldChunkStreamer(
       route,
       this.worldLibrary,
       this.textures.mileSigns,
       quality,
+      this.assetManager ?? undefined,
     );
     this.scene.add(this.chunkStreamer.worldRoot);
 
     const startFrame = route.sampleAt(initialRouteS);
     this.chunkStreamer.syncRenderOrigin(startFrame.x, startFrame.y, startFrame.z, true);
     this.chunkStreamer.updateStreaming(initialRouteS, true);
+    this.frustumCuller.invalidateForOriginRebase();
+    this.occlusionCuller.invalidate('world_route_attached');
+    this.shadowCasterCuller.invalidateForOriginRebase();
+    if (!this.isSoftwareGl) {
+      void this.prewarmActiveSceneShaders('MAP_JOURNEY_11M', quality);
+    }
+  }
+
+  public prewarmActiveSceneShaders(
+    mapId: string,
+    preset: GraphicsQualityPreset = this.activeQuality,
+    signal?: AbortSignal,
+  ): Promise<ShaderPrewarmResult> {
+    return this.shaderPrewarmer.prewarm({
+      mapId,
+      preset,
+      scene: this.scene,
+      camera: this.camera,
+      signal,
+    });
   }
 
   public setGraphicsQuality(quality: GraphicsQualityPreset): void {
     this.applyGraphicsPreset(quality);
     this.chunkStreamer?.setGraphicsQuality(quality);
+    if (!this.isSoftwareGl) {
+      void this.prewarmActiveSceneShaders('MAP_JOURNEY_11M', quality);
+    }
   }
 
-  public setAdaptiveResolution(enabled: boolean, manualScale?: number): void {
-    this.adaptiveRes.setEnabled(enabled && !this.isSoftwareGl);
+  public setAdaptiveResolution(_enabled: boolean, manualScale?: number): void {
+    // Flux Runtime Engine Contract §2/§3: Dynamic render resolution stays permanently OFF
+    // so runtime never silently downgrades visual quality or internal resolution.
+    this.adaptiveRes.setEnabled(false);
     if (manualScale !== undefined) {
       this.adaptiveRes.setManualScale(manualScale);
     }
     this.applyEffectivePixelRatio();
+  }
+
+  public getCapabilities(): WebGLCapabilityReport {
+    return this.capabilities;
+  }
+
+  public setAdaptiveGameplayActive(active: boolean): void {
+    this.adaptiveRes.setGameplayActive(active);
+  }
+
+  public setContextLostHooks(
+    onLost: (() => void) | null,
+    onRestored: (() => void) | null,
+  ): void {
+    this.onContextLostHook = onLost;
+    this.onContextRestoredHook = onRestored;
+  }
+
+  private bindMirrorMeshesFromVehicle(): void {
+    this.mirrorSystem.bindMeshes(
+      {
+        interior: this.vehicleAdapter.getInteriorMirrorMesh(),
+        leftExterior: this.vehicleAdapter.getLeftExteriorMirrorMesh(),
+        rightExterior: this.vehicleAdapter.getRightExteriorMirrorMesh(),
+      },
+      this.vehicleAdapter.root,
+    );
   }
 
   private applyGraphicsPreset(quality: GraphicsQualityPreset): void {
@@ -431,12 +596,19 @@ export class ElevenMilesScene {
     this.adaptiveRes.setBounds(spec.renderScaleMin, spec.renderScaleMax, spec.defaultRenderScale);
     this.applyEffectivePixelRatio();
 
-    // Preset-scaled shadow maps (disabled on Low & software WebGL; 1024 Medium, 2048 High on GPU)
+    // Explicit preset-scaled shadow maps (disabled on Very Low / Low & software WebGL;
+    // explicit capability-capped size on Ultimate without arbitrary downgrade).
     const shadowsOn = spec.shadowMapEnabled && !this.isSoftwareGl;
+    const explicitShadowSize = resolveExplicitShadowMapSize(
+      quality,
+      this.capabilities.maxTextureSize,
+    );
     this.renderer.shadowMap.enabled = shadowsOn;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = shadowsOn;
     this.moonLight.castShadow = shadowsOn;
-    if (shadowsOn && this.moonLight.shadow.mapSize.width !== spec.shadowMapSize) {
-      this.moonLight.shadow.mapSize.set(spec.shadowMapSize, spec.shadowMapSize);
+    if (shadowsOn && explicitShadowSize > 0 && this.moonLight.shadow.mapSize.width !== explicitShadowSize) {
+      this.moonLight.shadow.mapSize.set(explicitShadowSize, explicitShadowSize);
       this.moonLight.shadow.map?.dispose();
       this.moonLight.shadow.map = null;
     }
@@ -445,42 +617,22 @@ export class ElevenMilesScene {
     this.vehicleAdapter.configureRenderingQuality({
       volumetricHeadlights: spec.headlightVolumetricCone,
       castHeadlightShadows: shadowsOn,
-      shadowMapSize: Math.min(1024, spec.shadowMapSize),
+      shadowMapSize: Math.min(2048, explicitShadowSize || spec.shadowMapSize),
     });
 
     // Configure Mile 5 Moonlit Lake shader detail
     this.worldLibrary.setLakeDetailLevel(spec.lakeShaderDetail);
 
-    // Configure preset-scaled interior rearview mirror pass (Medium 15Hz / High 24Hz on GPU, fallback on Low/software GL)
-    const wantLiveMirror = spec.mirrorMode !== 'fallback' && !this.isSoftwareGl;
-    if (!wantLiveMirror) {
-      this.mirrorPassActive = false;
-      this.vehicleAdapter.setRearviewMirrorTexture(null);
-      if (this.mirrorRT) {
-        this.mirrorRT.dispose();
-        this.mirrorRT = null;
+    // Configure unified three-mirror subsystem (interior rearview + left & right exterior side mirrors)
+    this.mirrorSystem.configureQuality(quality, (id, texture) => {
+      if (id === 'interior') {
+        this.vehicleAdapter.setRearviewMirrorTexture(texture);
+      } else if (id === 'leftExterior') {
+        this.vehicleAdapter.setExteriorMirrorTexture('left', texture);
+      } else {
+        this.vehicleAdapter.setExteriorMirrorTexture('right', texture);
       }
-    } else {
-      if (
-        !this.mirrorRT ||
-        this.mirrorRT.width !== spec.mirrorWidth ||
-        this.mirrorRT.height !== spec.mirrorHeight
-      ) {
-        this.mirrorRT?.dispose();
-        this.mirrorRT = new THREE.WebGLRenderTarget(spec.mirrorWidth, spec.mirrorHeight, {
-          minFilter: THREE.LinearFilter,
-          magFilter: THREE.LinearFilter,
-          format: THREE.RGBAFormat,
-          depthBuffer: true,
-          stencilBuffer: false,
-          colorSpace: THREE.SRGBColorSpace,
-        });
-        this.mirrorRT.texture.repeat.set(-1, 1);
-        this.mirrorRT.texture.offset.set(1, 0);
-      }
-      this.mirrorPassActive = true;
-      this.vehicleAdapter.setRearviewMirrorTexture(this.mirrorRT.texture);
-    }
+    });
   }
 
   private applyEffectivePixelRatio(): void {
@@ -492,45 +644,148 @@ export class ElevenMilesScene {
     this.renderer.setPixelRatio(Math.max(0.5, dpr));
   }
 
-  private updateRearviewMirrorPass(dt: number): void {
-    if (!this.mirrorPassActive || !this.mirrorRT || this.isSoftwareGl) return;
-    const spec = getGraphicsPresetSpec(this.activeQuality);
-    this.mirrorUpdateAccS += Math.max(0, dt);
-    if (this.mirrorUpdateAccS < spec.mirrorUpdateIntervalS) return;
-    this.mirrorUpdateAccS = 0;
+  private evaluateShadowMapUpdate(dt: number, x: number, z: number, yaw: number): number {
+    if (!this.renderer.shadowMap.enabled || this.isSoftwareGl) {
+      return 0;
+    }
+    this.shadowAccS += Math.max(0, dt);
+    this.shadowWindowS += Math.max(0, dt);
+    const movedSq =
+      Number.isFinite(this.lastShadowX) && Number.isFinite(this.lastShadowZ)
+        ? (x - this.lastShadowX) ** 2 + (z - this.lastShadowZ) ** 2
+        : Infinity;
+    const rotated = Number.isFinite(this.lastShadowYaw)
+      ? Math.abs(yaw - this.lastShadowYaw)
+      : Infinity;
 
-    // Hide the 352k-triangle vehicle shell briefly so mirror pass only draws lightweight world geometry
-    const prevVis = this.vehicleAdapter.visualRoot.visible;
-    const prevFxVis = this.entitySystem.cabinRoot.visible;
-    this.vehicleAdapter.visualRoot.visible = false;
-    this.entitySystem.cabinRoot.visible = false;
+    const shouldUpdate =
+      this.renderer.shadowMap.needsUpdate ||
+      movedSq > 0.0225 || // > 0.15 m translation
+      rotated > 0.015 || // > ~0.85 deg yaw
+      this.shadowAccS >= 0.25;
 
-    const prevTarget = this.renderer.getRenderTarget();
-    this.renderer.setRenderTarget(this.mirrorRT);
-    this.renderer.render(this.scene, this.mirrorCamera);
-    this.renderer.setRenderTarget(prevTarget);
+    let updated = 0;
+    if (shouldUpdate) {
+      this.renderer.shadowMap.needsUpdate = true;
+      this.lastShadowX = x;
+      this.lastShadowZ = z;
+      this.lastShadowYaw = yaw;
+      this.shadowAccS = 0;
+      this.shadowUpdatesInWindow += 1;
+      updated = 1;
+    }
+    if (this.shadowWindowS >= 1.0) {
+      this.shadowUpdatesPerSec = Number(
+        (this.shadowUpdatesInWindow / this.shadowWindowS).toFixed(1),
+      );
+      this.shadowUpdatesInWindow = 0;
+      this.shadowWindowS = 0;
+    }
+    return updated;
+  }
 
-    this.vehicleAdapter.visualRoot.visible = prevVis;
-    this.entitySystem.cabinRoot.visible = prevFxVis;
+  public getInternalResolution(): { width: number; height: number } {
+    const size = new THREE.Vector2();
+    this.renderer.getDrawingBufferSize(size);
+    return {
+      width: Math.max(1, Math.round(size.x)),
+      height: Math.max(1, Math.round(size.y)),
+    };
+  }
+
+  public getMirrorDiagnostics(): VehicleMirrorsTelemetry {
+    return this.mirrorSystem.getDiagnostics();
+  }
+
+  public getBenchmarkRecorder(): PerformanceBenchmarkRecorder {
+    return this.benchmarkRecorder;
+  }
+
+  public getBenchmarkSummary(): BenchmarkSummarySnapshot {
+    return this.benchmarkRecorder.getSnapshot();
+  }
+
+  public recordExternalFrameTelemetry(params: {
+    frameMs: number;
+    simCpuMs: number;
+    streamingCpuMs?: number;
+    renderCpuMs?: number;
+    sceneLabel: string;
+    vhsEnabled: boolean;
+    audioVoices: number;
+  }): void {
+    const res = this.getInternalResolution();
+    const adaptive = this.adaptiveRes.getMetrics();
+    const worldDiag = this.getWorldDiagnostics();
+    this.benchmarkRecorder.setGpuTimerState(
+      this.gpuTimer.getStatus(),
+      this.gpuTimer.getDisjointCount(),
+    );
+    this.assetManager?.recordFrameTelemetry(adaptive.fps, params.frameMs);
+    this.benchmarkRecorder.updateMeta({
+      sceneLabel: params.sceneLabel,
+      qualityPreset: this.activeQuality,
+      vhsEnabled: params.vhsEnabled,
+      adaptiveResolution: adaptive.enabled,
+      renderScale: adaptive.renderScale,
+      internalWidth: res.width,
+      internalHeight: res.height,
+      gpuRenderer: this.capabilities.rendererString,
+      isSoftwareGl: this.isSoftwareGl,
+      vehicleAssetSource: this.vehicleAdapter.getSource(),
+    });
+
+    if (this.benchmarkRecorder.isRunning()) {
+      const sample: BenchmarkFrameSample = {
+        frameMs: params.frameMs,
+        simCpuMs: params.simCpuMs,
+        streamingCpuMs: params.streamingCpuMs ?? this.lastStreamingCpuMs,
+        renderCpuMs: params.renderCpuMs ?? this.lastRenderCpuMs,
+        gpuMs: this.lastGpuMs,
+        drawCalls: this.renderer.info.render.calls,
+        triangles: this.renderer.info.render.triangles,
+        geometries: this.renderer.info.memory.geometries,
+        textures: this.renderer.info.memory.textures,
+        activeChunks: worldDiag?.activeChunkCount ?? 0,
+        audioVoices: params.audioVoices,
+        mirrorUpdates: this.lastFrameMirrorUpdates,
+        shadowUpdates: this.lastFrameShadowUpdates,
+      };
+      this.benchmarkRecorder.recordFrame(sample);
+    }
+    this.lastFrameMirrorUpdates = 0;
+    this.lastFrameShadowUpdates = 0;
+    this.lastStreamingCpuMs = 0;
+    this.lastGpuMs = null;
   }
 
   public getRenderTelemetry(): RenderTelemetrySnapshot {
     const spec = getGraphicsPresetSpec(this.activeQuality);
     const adaptive = this.adaptiveRes.getMetrics();
+    const res = this.getInternalResolution();
+    const bench = this.benchmarkRecorder.getSnapshot();
+    const mirrors = this.mirrorSystem.getDiagnostics();
     return {
       fps: adaptive.fps,
       medianFrameMs: adaptive.medianFrameMs,
       p95FrameMs: adaptive.p95FrameMs,
+      p99FrameMs: bench.sampleCount > 0 ? bench.p99FrameMs : adaptive.p95FrameMs,
+      onePercentLowFps: bench.sampleCount > 0 ? bench.onePercentLowFps : adaptive.fps,
+      longFrameCount: bench.longFrameCount,
       drawCalls: this.lastDrawCalls,
       renderedTriangles: this.lastRenderedTriangles,
       geometries: this.renderer.info.memory.geometries,
       textures: this.renderer.info.memory.textures,
       renderScale: adaptive.renderScale,
+      internalWidth: res.width,
+      internalHeight: res.height,
       adaptiveResolutionEnabled: adaptive.enabled,
       shadowMapSize: spec.shadowMapEnabled && !this.isSoftwareGl ? spec.shadowMapSize : 0,
       shadowMapEnabled: this.renderer.shadowMap.enabled,
+      shadowUpdatesPerSec: this.shadowUpdatesPerSec,
       mirrorMode: this.isSoftwareGl ? 'fallback' : spec.mirrorMode,
-      mirrorPassActive: this.mirrorPassActive,
+      mirrorPassActive: this.mirrorSystem.isAnyMirrorLive(),
+      mirrors,
       vhsPostPassActive: this.vhsPipeline.isLastPassActive(),
       gpuRenderer: this.capabilities.rendererString,
       isSoftwareGl: this.isSoftwareGl,
@@ -547,10 +802,30 @@ export class ElevenMilesScene {
     if (!this.chunkStreamer) return;
     this.chunkStreamer.syncRenderOrigin(worldX, worldY, worldZ, true);
     this.chunkStreamer.updateStreaming(routeS, true);
+    this.frustumCuller.invalidateForOriginRebase();
+    this.occlusionCuller.invalidate('teleport');
+    this.shadowCasterCuller.invalidateForOriginRebase();
   }
 
   public getWorldDiagnostics(): StreamingDiagnostics | null {
     return this.chunkStreamer ? this.chunkStreamer.getDiagnostics() : null;
+  }
+
+  public getRenderingOptimizationDiagnostics(): RenderingOptimizationDiagnostics {
+    const worldDiag = this.getWorldDiagnostics();
+    return {
+      frustumCulling: this.frustumCuller.getDiagnostics(),
+      occlusionCulling: this.occlusionCuller.getDiagnostics(),
+      spatialHash: worldDiag?.spatialHash ?? null,
+      bvh: worldDiag?.bvh ?? null,
+      instancing: worldDiag?.instancing ?? null,
+      staticBatching: worldDiag?.staticBatching ?? null,
+      hlod: worldDiag?.hlod ?? this.assetManager?.hlodManager.getDiagnostics() ?? null,
+      shaderPrewarming: this.shaderPrewarmer.getDiagnostics(),
+      materialSorting: this.materialSorter.getDiagnostics(),
+      shadowCasterCulling: this.shadowCasterCuller.getDiagnostics(),
+      gpuUpload: this.assetManager?.gpuUploadScheduler.getDiagnostics() ?? null,
+    };
   }
 
   public clearStoryEntities(): void {
@@ -1062,8 +1337,17 @@ export class ElevenMilesScene {
       const worldY = roadY + heaveY;
 
       if (this.chunkStreamer) {
-        this.chunkStreamer.syncRenderOrigin(worldX, worldY, worldZ, false);
+        const streamT0 = typeof performance !== 'undefined' ? performance.now() : 0;
+        const didRebase = this.chunkStreamer.syncRenderOrigin(worldX, worldY, worldZ, false);
+        if (didRebase) {
+          this.frustumCuller.invalidateForOriginRebase();
+          this.occlusionCuller.invalidate('origin_rebase');
+          this.shadowCasterCuller.invalidateForOriginRebase();
+        }
         this.chunkStreamer.updateStreaming(phase04.routeS, false);
+        this.assetManager?.lodManager.update(this.camera.position, 24);
+        this.lastStreamingCpuMs =
+          typeof performance !== 'undefined' ? performance.now() - streamT0 : 0;
         origin = this.chunkStreamer.getRenderOrigin();
       }
 
@@ -1079,6 +1363,7 @@ export class ElevenMilesScene {
 
       this.carRig.position.set(carRenderX, carRenderY, carRenderZ);
       this.carRig.rotation.set(-pitch, yaw, roll);
+      this.lastFrameShadowUpdates = this.evaluateShadowMapUpdate(dt, carRenderX, carRenderZ, yaw);
     }
 
     // Subtle spring-damped head motion + trauma shake (scaled by Settings cameraShakeScale)
@@ -1245,20 +1530,130 @@ export class ElevenMilesScene {
       this.fog.density = this.currentFogDensity;
     }
 
-    // Preset-scaled interior rearview mirror pass (Medium 15Hz / High 24Hz on GPU, fallback on Low/software GL)
-    this.updateRearviewMirrorPass(dt);
+    // Advance bounded per-frame incremental GPU upload slice (FRE-23)
+    this.assetManager?.gpuUploadScheduler.processFrameSlice();
+
+    // Evaluate non-Ultimate HLOD clusters against global camera position (FRE-15; strictly bypassed in Ultimate)
+    if (this.chunkStreamer && phase04) {
+      const origin = this.chunkStreamer.getRenderOrigin();
+      const camGlobal = new THREE.Vector3();
+      this.camera.getWorldPosition(camGlobal);
+      this.chunkStreamer.hlodManager.evaluate(
+        {
+          positionX: camGlobal.x + origin.x,
+          positionY: camGlobal.y + origin.y,
+          positionZ: camGlobal.z + origin.z,
+          fovDeg: this.camera.fov,
+        },
+        'MAP_JOURNEY_11M',
+      );
+    }
+
+    const optTargets = this.chunkStreamer?.getOptimizationTargets() ?? {
+      renderables: [],
+      shadowCasters: [],
+      occluders: [],
+    };
+
+    // Staggered, visibility-aware three-mirror reflection pass with independent per-mirror frustum culling (FRE-09)
+    const renderT0 = typeof performance !== 'undefined' ? performance.now() : 0;
+    this.lastFrameMirrorUpdates = this.mirrorSystem.update({
+      renderer: this.renderer,
+      scene: this.scene,
+      chassisRoot: this.vehicleAdapter.root,
+      hideDuringPass: [this.vehicleAdapter.visualRoot, this.entitySystem.cabinRoot],
+      dtS: dt,
+      driverLookYawRad: clampedLook.yawRad,
+      driverFovDeg: this.camera.fov,
+      viewportAspect: this.camera.aspect,
+      maxUpdatesPerFrame: 1,
+      prepareMirrorPass: (mirrorId, mirrorCamera) => {
+        if (optTargets.renderables.length === 0) return;
+        const passId: RenderVisibilityPassId =
+          mirrorId === 'interior'
+            ? 'mirror_interior'
+            : mirrorId === 'leftExterior'
+              ? 'mirror_left'
+              : 'mirror_right';
+        const pass = this.frustumCuller.applyPassCulling(
+          passId,
+          mirrorCamera,
+          optTargets.renderables,
+        );
+        return pass.restore;
+      },
+    });
+
+    // Main-pass visibility culling (FRE-09 Frustum + FRE-10 Conservative Occlusion + FRE-18 Shadow Caster Culling)
+    const mainPlanes = extractFrustumPlanesFromCamera(this.camera);
+    const shadowDir = new THREE.Vector3()
+      .subVectors(this.moonTarget.position, this.moonLight.position)
+      .normalize();
+    const shadowPass =
+      this.renderer.shadowMap.enabled &&
+      this.renderer.shadowMap.needsUpdate &&
+      optTargets.shadowCasters.length > 0
+        ? this.shadowCasterCuller.applyShadowPassCulling(
+            {
+              lightCamera: this.moonLight.shadow.camera,
+              lightDirection: shadowDir,
+              maxShadowProjectionLengthM: 64,
+              mainCameraPlanes: mainPlanes,
+            },
+            optTargets.shadowCasters,
+          )
+        : null;
+
+    const mainFrustum =
+      optTargets.renderables.length > 0
+        ? this.frustumCuller.applyPassCulling('main', this.camera, optTargets.renderables)
+        : null;
+
+    const occCandidates: OcclusionCandidateDescriptor[] = [];
+    if (mainFrustum && optTargets.occluders.length > 0) {
+      for (const obj of mainFrustum.visibleObjects) {
+        const b = this.frustumCuller.getWorldBounds(obj);
+        occCandidates.push({
+          id: `mesh_${obj.id}`,
+          bounds: b.aabb,
+          isProtected: obj.userData?.neverCull === true,
+          isDynamic: false,
+          object3d: obj,
+        });
+      }
+    }
+    const mainOcclusion =
+      occCandidates.length > 0
+        ? this.occlusionCuller.applyPassOcclusion(
+            'main',
+            this.camera,
+            optTargets.occluders,
+            occCandidates,
+          )
+        : null;
 
     // Render scene cleanly through modular WebGL VHS pipeline (direct bypass when VHS OFF)
     const spec = getGraphicsPresetSpec(this.activeQuality);
-    this.vhsPipeline.render(this.scene, this.camera, dt, {
-      vhsEnabled: phase06 ? phase06.vhsEnabled : false,
-      vhsIntensity: phase06 ? phase06.vhsIntensity : 0,
-      vhsConfig: phase06?.vhsConfig ?? DEFAULT_VHS_EFFECT_CONFIG,
-      reducedEffects: phase06 ? phase06.reducedEffects : false,
-      storyDisturbance: storyVis ? storyVis.vhsDisturbance : 0,
-      redClimax: storyVis ? storyVis.redClimaxIntensity : 0,
-      qualityMode: this.isSoftwareGl ? 'lite' : spec.vhsShaderQuality,
-    });
+    this.gpuTimer.beginFrame();
+    try {
+      this.vhsPipeline.render(this.scene, this.camera, dt, {
+        vhsEnabled: phase06 ? phase06.vhsEnabled : false,
+        vhsIntensity: phase06 ? phase06.vhsIntensity : 0,
+        vhsConfig: phase06?.vhsConfig ?? DEFAULT_VHS_EFFECT_CONFIG,
+        reducedEffects: phase06 ? phase06.reducedEffects : false,
+        storyDisturbance: storyVis ? storyVis.vhsDisturbance : 0,
+        redClimax: storyVis ? storyVis.redClimaxIntensity : 0,
+        qualityMode: this.isSoftwareGl ? 'lite' : spec.vhsShaderQuality,
+      });
+    } finally {
+      mainOcclusion?.restore();
+      mainFrustum?.restore();
+      shadowPass?.restore();
+    }
+    this.gpuTimer.endFrame();
+    this.lastGpuMs = this.gpuTimer.pollResultMs();
+    this.lastRenderCpuMs =
+      typeof performance !== 'undefined' ? performance.now() - renderT0 : 0;
 
     this.lastDrawCalls = this.renderer.info.render.calls;
     this.lastRenderedTriangles = this.renderer.info.render.triangles;
@@ -1347,10 +1742,10 @@ export class ElevenMilesScene {
     this.worldLibrary.dispose();
 
     this.vhsPipeline.dispose();
-    if (this.mirrorRT) {
-      this.mirrorRT.dispose();
-      this.mirrorRT = null;
-    }
+    this.mirrorSystem.dispose();
+    this.occlusionCuller.dispose();
+    this.shaderPrewarmer.dispose();
+    this.gpuTimer.dispose();
     this.vehicleAdapter.dispose();
     this.textures.dispose();
     this.envRT.dispose();

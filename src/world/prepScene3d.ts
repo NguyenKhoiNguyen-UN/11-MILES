@@ -1,7 +1,15 @@
 import * as THREE from 'three';
+import type { EpilogueEvaluation } from '../story/endingDirector';
 import type { OpeningEvaluation } from '../story/openingStoryboard';
 import type { PrepItemId } from '../story/phase02Data';
 import type { PreparationState } from '../story/preparationState';
+import { createInitialCockpitState, type CockpitState } from '../vehicle/cockpitState';
+import {
+  VehicleAssetAdapter,
+  type VehicleAssetLoadReport,
+  type VehicleAssetSource,
+} from '../vehicle/vehicleAssetAdapter';
+import { createVehiclePhysicsState, type VehiclePhysicsState } from '../vehicle/vehiclePhysics';
 import { createPrepTextures, type PrepTextureSet } from './prepTextures';
 
 export interface AABBCollider {
@@ -75,14 +83,13 @@ export class PrepScene3D {
   private readonly beaconLight: THREE.PointLight;
   private readonly beaconLensMat: THREE.MeshStandardMaterial;
 
-  // Movable temporary composite moss-green Volvo 240-inspired sedan (exterior + interior)
+  // Authoritative Volvo 240 vehicle adapter shared across Menu, Opening, Preparation, Station, Departure & Epilogue
   public readonly vehicleGroup: THREE.Group;
-  private readonly vehicleWheels: THREE.Group[] = [];
-  private readonly vehicleSteeringWheel: THREE.Group;
-  private readonly vehicleHeadlightL: THREE.SpotLight;
-  private readonly vehicleHeadlightR: THREE.SpotLight;
-  private readonly vehicleHeadlightBulbMat: THREE.MeshStandardMaterial;
+  public readonly vehicleAdapter: VehicleAssetAdapter;
+  private readonly prepVehiclePhysics: VehiclePhysicsState;
+  private readonly prepVehicleCockpit: CockpitState;
   private readonly cabinSlotVisuals = new Map<PrepItemId, THREE.Object3D>();
+  private fuelDoorOpenAnim = 0;
 
   // Collectible world item meshes (hidden once picked up)
   private readonly worldItemMeshes = new Map<PrepItemId, THREE.Object3D>();
@@ -134,15 +141,35 @@ export class PrepScene3D {
     this.keysPropGroup = houseRefs.keysPropGroup;
     this.houseDoorPivot = houseRefs.houseDoorPivot;
 
-    // 3. Build Temporary Composite Moss-Green Sedan (Exterior + Interior)
-    const carRefs = this.buildCompositeSedan();
-    this.vehicleGroup = carRefs.group;
-    this.vehicleSteeringWheel = carRefs.steeringWheel;
-    this.vehicleHeadlightL = carRefs.leftBeam;
-    this.vehicleHeadlightR = carRefs.rightBeam;
-    this.vehicleHeadlightBulbMat = carRefs.headlightBulbMat;
+    // 3. Mount Authoritative Unified Volvo 240 Asset (zero legacy prototype sedan!)
+    this.vehicleGroup = new THREE.Group();
+    this.vehicleGroup.name = 'DanielMiller_Volvo240_PrepRoot';
+    this.vehicleAdapter = new VehicleAssetAdapter({
+      isSoftwareGl,
+      enableSpotlights: true,
+    });
+    this.prepVehiclePhysics = createVehiclePhysicsState({
+      x: 0,
+      y: 0,
+      z: 0,
+      yaw: 0,
+      initialSpeedMps: 0,
+      fuelL: 20,
+    });
+    this.prepVehicleCockpit = createInitialCockpitState();
+    this.prepVehicleCockpit.ignitionOn = false;
+    this.prepVehicleCockpit.electricalPowered = false;
+    this.prepVehicleCockpit.headlightsMode = 'off';
+
+    this.vehicleGroup.add(this.vehicleAdapter.root);
+    this.mountPrepCabinProps(this.vehicleGroup);
+    // Lightweight decoupled box collider for the parked Volvo 240 (4.80m x 1.72m footprint)
+    this.addCollider('prop_parked_sedan', -3.16, -1.24, -2.25, 2.65, true);
     this.vehicleGroup.position.set(-2.2, 0, 0.2);
     this.scene.add(this.vehicleGroup);
+
+    // Load authoritative Volvo240.glb through the single shared cache (zero duplicate downloads)
+    void this.vehicleAdapter.load();
 
     // 4. Build Rainy Residential Street, Pinecrest Fuel & Mart, Attendant NPC, and Route 11 Gate
     const streetRefs = this.buildStreetAndStation();
@@ -996,289 +1023,98 @@ export class PrepScene3D {
   }
 
   // ---------------------------------------------------------------------------
-  // 3. TEMPORARY COMPOSITE MOSS-GREEN 1980s SEDAN (Exterior + Detailed Cabin)
-  //    Cleanly documented as placeholder until owner supplies volvo_240_master.glb
+  // 3. UNIFIED VOLVO 240 CABIN STORAGE PROPS (No Legacy Prototype Vehicle!)
+  //    Daniel Miller's vehicle uses VehicleAssetAdapter + shared Volvo240.glb
+  //    in ALL scenes (Menu, Opening, House, Garage, Station, Departure, Epilogue).
   // ---------------------------------------------------------------------------
-  private buildCompositeSedan(): {
-    group: THREE.Group;
-    steeringWheel: THREE.Group;
-    leftBeam: THREE.SpotLight;
-    rightBeam: THREE.SpotLight;
-    headlightBulbMat: THREE.MeshStandardMaterial;
-  } {
-    const group = new THREE.Group();
-
-    const mossPaintMat = this.track(
-      new THREE.MeshStandardMaterial({
-        color: 0x3b4d3e, // aging moss-green automotive paint
-        roughness: 0.34,
-        metalness: 0.46,
-      }),
-    );
-    const darkTrimMat = this.track(
-      new THREE.MeshStandardMaterial({
-        color: 0x1b1e21,
-        roughness: 0.72,
-        metalness: 0.24,
-      }),
-    );
-    const chromeMat = this.track(
-      new THREE.MeshStandardMaterial({
-        color: 0xb9c2c9,
-        roughness: 0.2,
-        metalness: 0.88,
-      }),
-    );
-    const glassMat = this.track(
-      new THREE.MeshStandardMaterial({
-        color: 0x7e99ab,
-        transparent: true,
-        opacity: 0.24,
-        roughness: 0.08,
-        metalness: 0.3,
-        depthWrite: false,
-      }),
-    );
-    const headlightBulbMat = this.track(
-      new THREE.MeshStandardMaterial({
-        color: 0xffefc7,
-        emissive: 0xffd180,
-        emissiveIntensity: 0.3,
-        roughness: 0.15,
-      }),
-    );
-    const tailLightMat = this.track(
-      new THREE.MeshStandardMaterial({
-        color: 0x991b1b,
-        emissive: 0x8a1111,
-        emissiveIntensity: 0.85,
-        roughness: 0.22,
-      }),
-    );
-    const interiorVinylMat = this.track(
-      new THREE.MeshStandardMaterial({
-        color: 0x262421,
-        roughness: 0.85,
-        metalness: 0.05,
-      }),
-    );
-    const seatClothMat = this.track(
-      new THREE.MeshStandardMaterial({
-        color: 0x3f3a34,
-        roughness: 0.94,
-      }),
-    );
-
-    // Grounded contact shadow under vehicle chassis
-    this.addContactShadow(group, 0, 0.02, 0, 2.45, 5.0);
-
-    // Lower body chassis (boxy 1980s proportions: length 4.55m along +Z, width 1.76m)
-    const lowerHull = new THREE.Mesh(this.track(new THREE.BoxGeometry(1.76, 0.56, 4.46)), mossPaintMat);
-    lowerHull.position.set(0, 0.62, 0);
-    group.add(lowerHull);
-
-    // Sculpted hood & rear trunk deck
-    const hood = new THREE.Mesh(this.track(new THREE.BoxGeometry(1.68, 0.12, 1.42)), mossPaintMat);
-    hood.position.set(0, 0.94, 1.48);
-    const trunk = new THREE.Mesh(this.track(new THREE.BoxGeometry(1.68, 0.12, 1.05)), mossPaintMat);
-    trunk.position.set(0, 0.94, -1.68);
-    group.add(hood, trunk);
-
-    // Roof + 6 distinct boxy pillars (open interior so first-person camera sits inside cleanly!)
-    const roof = new THREE.Mesh(this.track(new THREE.BoxGeometry(1.58, 0.08, 1.98)), mossPaintMat);
-    roof.position.set(0, 1.56, -0.15);
-    group.add(roof);
-
-    const pillarGeo = this.track(new THREE.BoxGeometry(0.08, 0.66, 0.09));
-    for (const px of [-0.76, 0.76]) {
-      // A-pillar (front, angled)
-      const aPil = new THREE.Mesh(pillarGeo, mossPaintMat);
-      aPil.position.set(px, 1.24, 0.84);
-      aPil.rotation.x = -0.28;
-      // B-pillar (middle)
-      const bPil = new THREE.Mesh(pillarGeo, mossPaintMat);
-      bPil.position.set(px, 1.24, -0.12);
-      // C-pillar (rear, angled)
-      const cPil = new THREE.Mesh(pillarGeo, mossPaintMat);
-      cPil.position.set(px, 1.24, -1.12);
-      cPil.rotation.x = 0.28;
-      group.add(aPil, bPil, cPil);
-    }
-
-    // Front & rear bumpers + classic rectangular grille + chrome trim
-    const frontBumper = new THREE.Mesh(this.track(new THREE.BoxGeometry(1.84, 0.18, 0.22)), darkTrimMat);
-    frontBumper.position.set(0, 0.44, 2.28);
-    const rearBumper = new THREE.Mesh(this.track(new THREE.BoxGeometry(1.84, 0.18, 0.22)), darkTrimMat);
-    rearBumper.position.set(0, 0.44, -2.28);
-    const grille = new THREE.Mesh(this.track(new THREE.BoxGeometry(0.76, 0.24, 0.08)), darkTrimMat);
-    grille.position.set(0, 0.72, 2.24);
-    const grilleSlash = new THREE.Mesh(this.track(new THREE.BoxGeometry(0.68, 0.035, 0.09)), chromeMat);
-    grilleSlash.position.set(0, 0.72, 2.26);
-    grilleSlash.rotation.z = -0.3;
-    group.add(frontBumper, rearBumper, grille, grilleSlash);
-
-    // Rectangular headlights & rear taillights
-    for (const sx of [-0.62, 0.62]) {
-      const hLamp = new THREE.Mesh(this.track(new THREE.BoxGeometry(0.32, 0.2, 0.08)), headlightBulbMat);
-      hLamp.position.set(sx, 0.74, 2.24);
-      const tLamp = new THREE.Mesh(this.track(new THREE.BoxGeometry(0.36, 0.22, 0.08)), tailLightMat);
-      tLamp.position.set(sx, 0.74, -2.24);
-      // Side mirrors
-      const mirror = new THREE.Mesh(this.track(new THREE.BoxGeometry(0.16, 0.11, 0.09)), darkTrimMat);
-      mirror.position.set(sx * 1.48, 1.06, 0.56);
-      group.add(hLamp, tLamp, mirror);
-    }
-
-    // Tinted windshield & rear glass
-    const windshield = new THREE.Mesh(this.track(new THREE.PlaneGeometry(1.48, 0.66)), glassMat);
-    windshield.position.set(0, 1.25, 0.86);
-    windshield.rotation.x = -0.28;
-    windshield.material.side = THREE.DoubleSide;
-    const rearGlass = new THREE.Mesh(this.track(new THREE.PlaneGeometry(1.48, 0.66)), glassMat);
-    rearGlass.position.set(0, 1.25, -1.14);
-    rearGlass.rotation.x = 0.28;
-    group.add(windshield, rearGlass);
-
-    // 4 Multi-part Wheels (rubber tire + steel rim + chrome hubcap)
-    const wheelPositions: Array<[number, number]> = [
-      [-0.86, 1.38],
-      [0.86, 1.38],
-      [-0.86, -1.35],
-      [0.86, -1.35],
-    ];
-    const tireGeo = this.track(new THREE.CylinderGeometry(0.33, 0.33, 0.22, 16));
-    tireGeo.rotateZ(Math.PI / 2);
-    const rimGeo = this.track(new THREE.CylinderGeometry(0.2, 0.2, 0.23, 12));
-    rimGeo.rotateZ(Math.PI / 2);
-    for (const [wx, wz] of wheelPositions) {
-      const wGroup = new THREE.Group();
-      const tire = new THREE.Mesh(tireGeo, darkTrimMat);
-      const rim = new THREE.Mesh(rimGeo, chromeMat);
-      wGroup.add(tire, rim);
-      wGroup.position.set(wx, 0.33, wz);
-      group.add(wGroup);
-      this.vehicleWheels.push(wGroup);
-    }
-
-    // --- DETAILED CABIN INTERIOR (visible when seated inside during Prep & Departure!) ---
-    const dash = new THREE.Mesh(this.track(new THREE.BoxGeometry(1.52, 0.28, 0.48)), interiorVinylMat);
-    dash.position.set(0, 0.92, 0.62);
-    const clusterHood = new THREE.Mesh(this.track(new THREE.BoxGeometry(0.54, 0.16, 0.26)), interiorVinylMat);
-    clusterHood.position.set(0.36, 1.07, 0.56);
-    const radioConsole = new THREE.Mesh(this.track(new THREE.BoxGeometry(0.34, 0.22, 0.14)), darkTrimMat);
-    radioConsole.position.set(-0.04, 0.94, 0.42);
-    const radioDial = new THREE.Mesh(
-      this.track(new THREE.PlaneGeometry(0.22, 0.045)),
-      this.track(
-        new THREE.MeshStandardMaterial({
-          color: 0x1c2822,
-          emissive: 0x4ca67a,
-          emissiveIntensity: 0.95,
-          roughness: 0.2,
-        }),
-      ),
-    );
-    radioDial.position.set(-0.04, 0.98, 0.348);
-    radioDial.rotation.y = Math.PI;
-    group.add(dash, clusterHood, radioConsole, radioDial);
-
-    // Amber illuminated analog instrument gauges inside cluster hood
-    const gaugePanel = new THREE.Mesh(
-      this.track(new THREE.PlaneGeometry(0.46, 0.12)),
-      this.track(
-        new THREE.MeshStandardMaterial({
-          color: 0x1a1510,
-          emissive: 0xb87028,
-          emissiveIntensity: 0.62,
-          roughness: 0.25,
-        }),
-      ),
-    );
-    gaugePanel.position.set(0.36, 1.04, 0.428);
-    gaugePanel.rotation.y = Math.PI; // faces -Z toward driver eyes
-    const dialGeo = this.track(new THREE.RingGeometry(0.032, 0.044, 16));
-    const dialMat = this.track(new THREE.MeshBasicMaterial({ color: 0xffd38c, side: THREE.DoubleSide }));
-    for (const dx of [0.46, 0.36, 0.26]) {
-      const dial = new THREE.Mesh(dialGeo, dialMat);
-      dial.position.set(dx, 1.04, 0.424);
-      dial.rotation.y = Math.PI;
-      group.add(dial);
-    }
-    group.add(gaugePanel);
-
-    // Steering wheel facing driver (-Z)
-    const steeringWheel = new THREE.Group();
-    steeringWheel.position.set(0.36, 0.98, 0.25);
-    steeringWheel.rotation.x = 0.28;
-    const swRim = new THREE.Mesh(this.track(new THREE.TorusGeometry(0.18, 0.02, 8, 22)), darkTrimMat);
-    const swHub = new THREE.Mesh(this.track(new THREE.CylinderGeometry(0.05, 0.05, 0.04, 10)), interiorVinylMat);
-    swHub.rotation.x = Math.PI / 2;
-    const swSpoke = new THREE.Mesh(this.track(new THREE.BoxGeometry(0.32, 0.028, 0.02)), chromeMat);
-    steeringWheel.add(swRim, swHub, swSpoke);
-    group.add(steeringWheel);
-
-    // Rearview mirror
-    const rvMirror = new THREE.Mesh(this.track(new THREE.BoxGeometry(0.24, 0.065, 0.03)), darkTrimMat);
-    rvMirror.position.set(0, 1.44, 0.56);
-    group.add(rvMirror);
-
-    // Driver & Passenger seats
-    for (const sx of [0.36, -0.36]) {
-      const cushion = new THREE.Mesh(this.track(new THREE.BoxGeometry(0.52, 0.16, 0.54)), seatClothMat);
-      cushion.position.set(sx, 0.64, -0.18);
-      const backrest = new THREE.Mesh(this.track(new THREE.BoxGeometry(0.52, 0.66, 0.14)), seatClothMat);
-      backrest.position.set(sx, 0.96, -0.44);
-      backrest.rotation.x = -0.14;
-      group.add(cushion, backrest);
-    }
-
-    // Visible cabin item props (toggled on when player stores items inside cabin!)
+  private mountPrepCabinProps(parent: THREE.Group): void {
+    // Visible cabin item props aligned to real Volvo 240 interior coordinates (+Z forward, +X left)
     const cabinPhoto = new THREE.Mesh(
-      this.track(new THREE.PlaneGeometry(0.14, 0.16)),
-      this.track(new THREE.MeshStandardMaterial({ map: this.textures.familyPhotoTexture, side: THREE.DoubleSide })),
+      this.track(new THREE.PlaneGeometry(0.13, 0.15)),
+      this.track(
+        new THREE.MeshStandardMaterial({
+          map: this.textures.familyPhotoTexture,
+          side: THREE.DoubleSide,
+        }),
+      ),
     );
-    cabinPhoto.position.set(-0.08, 1.12, 0.55);
+    cabinPhoto.position.set(-0.08, 1.03, 0.56);
     cabinPhoto.rotation.y = Math.PI + 0.18;
     cabinPhoto.visible = false;
-    group.add(cabinPhoto);
+    parent.add(cabinPhoto);
     this.cabinSlotVisuals.set('family_photo', cabinPhoto);
 
     const cabinJacket = new THREE.Mesh(
-      this.track(new THREE.BoxGeometry(0.42, 0.16, 0.38)),
+      this.track(new THREE.BoxGeometry(0.4, 0.14, 0.36)),
       this.track(new THREE.MeshStandardMaterial({ color: 0x4b4232, roughness: 0.92 })),
     );
-    cabinJacket.position.set(-0.36, 0.78, -0.16);
+    cabinJacket.position.set(-0.37, 0.72, -0.14);
     cabinJacket.visible = false;
-    group.add(cabinJacket);
+    parent.add(cabinJacket);
     this.cabinSlotVisuals.set('jacket', cabinJacket);
 
     const cabinWater = new THREE.Mesh(
-      this.track(new THREE.CylinderGeometry(0.035, 0.038, 0.2, 8)),
-      this.track(new THREE.MeshStandardMaterial({ color: 0x89c4e1, transparent: true, opacity: 0.8 })),
+      this.track(new THREE.CylinderGeometry(0.032, 0.035, 0.19, 8)),
+      this.track(
+        new THREE.MeshStandardMaterial({
+          color: 0x89c4e1,
+          transparent: true,
+          opacity: 0.82,
+        }),
+      ),
     );
-    cabinWater.position.set(0.02, 0.84, 0.32);
+    cabinWater.position.set(0.02, 0.78, 0.32);
     cabinWater.visible = false;
-    group.add(cabinWater);
+    parent.add(cabinWater);
     this.cabinSlotVisuals.set('water_bottle', cabinWater);
+  }
 
-    // Twin warm halogen headlights pointing +Z
-    const leftBeam = new THREE.SpotLight(0xffe09c, 0, 72, Math.PI / 4.8, 0.5, 1.2);
-    leftBeam.position.set(0.62, 0.78, 2.25);
-    leftBeam.target.position.set(0.55, 0.05, 26);
-    const rightBeam = new THREE.SpotLight(0xffe09c, 0, 72, Math.PI / 4.8, 0.5, 1.2);
-    rightBeam.position.set(-0.62, 0.78, 2.25);
-    rightBeam.target.position.set(-0.55, 0.05, 26);
-    group.add(leftBeam, leftBeam.target, rightBeam, rightBeam.target);
+  public getVehicleAssetSource(): VehicleAssetSource {
+    return this.vehicleAdapter.getSource();
+  }
 
-    // Subtle dashboard amber point light inside cabin
-    const cabinLight = new THREE.PointLight(0xd48d3f, 1.2, 2.2, 2);
-    cabinLight.position.set(0.15, 1.15, 0.25);
-    group.add(cabinLight);
+  public getVehicleLoadReport(): VehicleAssetLoadReport {
+    return this.vehicleAdapter.getLoadReport();
+  }
 
-    // Dynamic collider for parked sedan (deactivated while player drives)
-    this.addCollider('prop_parked_sedan', -3.2, -1.2, -2.15, 2.55, true);
+  private applyPrepVolvoState(options: {
+    headlightsOn: boolean;
+    steerAngle: number;
+    wheelSpin: number;
+    fuelL: number;
+    inVehicle: boolean;
+    refuelingOpen: boolean;
+    dt: number;
+  }): void {
+    const p = this.prepVehiclePhysics;
+    const c = this.prepVehicleCockpit;
 
-    return { group, steeringWheel, leftBeam, rightBeam, headlightBulbMat };
+    p.fuelL = options.fuelL;
+    p.frontWheelSteerRad = options.steerAngle * 0.42;
+    p.steeringWheelAngleRad = -options.steerAngle * 1.4;
+    p.currPose.steerWheelAngleRad = p.steeringWheelAngleRad;
+    for (const wid of ['FL', 'FR', 'RL', 'RR'] as const) {
+      const steer = wid === 'FL' || wid === 'FR' ? p.frontWheelSteerRad : 0;
+      p.wheels[wid].steerAngleRad = steer;
+      p.wheels[wid].spinAngleRad = options.wheelSpin;
+      p.currPose.wheelSteerRad[wid] = steer;
+      p.currPose.wheelSpinRad[wid] = options.wheelSpin;
+    }
+
+    c.ignitionOn = options.inVehicle || options.headlightsOn;
+    c.electricalPowered = c.ignitionOn;
+    c.headlightsMode = options.headlightsOn ? 'low' : 'off';
+
+    const targetFuelDoor = options.refuelingOpen ? 1 : 0;
+    this.fuelDoorOpenAnim += (targetFuelDoor - this.fuelDoorOpenAnim) * Math.min(1, Math.max(0.016, options.dt) * 6);
+    c.fuelDoorAnim = this.fuelDoorOpenAnim;
+
+    this.vehicleAdapter.applyState(p, c, p.currPose, {
+      applyWorldTransform: false,
+      headlightFlickerScale: 1,
+      rearMirrorThreatGlow: 0,
+      elapsedTimeS: this.elapsed,
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -1749,18 +1585,21 @@ export class PrepScene3D {
       cabinMesh.visible = Boolean(entry && entry.accessibleInCabin);
     }
 
-    // 3. Position vehicle & wheels & update vehicle enter interactable + parked collider
+    // 3. Position authoritative Volvo 240, sync mechanical pivots, and update parked collider
     this.vehicleGroup.position.set(vehicle.x, 0, vehicle.z);
     this.vehicleGroup.rotation.y = vehicle.yaw;
-    this.vehicleSteeringWheel.rotation.z = vehicle.steerAngle * 0.9;
-    for (let i = 0; i < this.vehicleWheels.length; i++) {
-      this.vehicleWheels[i].rotation.x = vehicle.wheelSpin;
-    }
 
-    const beamIntensity = vehicle.headlightsOn ? 88 : 0;
-    this.vehicleHeadlightL.intensity = beamIntensity;
-    this.vehicleHeadlightR.intensity = beamIntensity;
-    this.vehicleHeadlightBulbMat.emissiveIntensity = vehicle.headlightsOn ? 2.8 : 0.25;
+    const nearFuelPump =
+      Math.hypot(vehicle.x - 3.6, vehicle.z - 75.3) < 4.8 && !prep.inVehicle;
+    this.applyPrepVolvoState({
+      headlightsOn: vehicle.headlightsOn,
+      steerAngle: vehicle.steerAngle,
+      wheelSpin: vehicle.wheelSpin,
+      fuelL: prep.fuelL,
+      inVehicle: prep.inVehicle,
+      refuelingOpen: nearFuelPump,
+      dt,
+    });
 
     // Keep vehicle enter trigger attached to driver side (+X local -> left of car facing +Z)
     const enterInteract = this.interactables.find((i) => i.id === 'vehicle_driver_door');
@@ -1770,14 +1609,14 @@ export class PrepScene3D {
       enterInteract.position.set(vehicle.x + cos * 1.15, 1.1, vehicle.z - sin * 1.15);
     }
 
-    // Update parked sedan collider around current car position when walking
+    // Update lightweight parked Volvo 240 box collider (4.80m x 1.72m) when walking
     const carCol = this.colliders.find((c) => c.id === 'prop_parked_sedan');
     if (carCol) {
       carCol.active = !prep.inVehicle;
-      carCol.minX = vehicle.x - 1.02;
-      carCol.maxX = vehicle.x + 1.02;
-      carCol.minZ = vehicle.z - 2.35;
-      carCol.maxZ = vehicle.z + 2.35;
+      carCol.minX = vehicle.x - 0.96;
+      carCol.maxX = vehicle.x + 0.96;
+      carCol.minZ = vehicle.z - 2.45;
+      carCol.maxZ = vehicle.z + 2.45;
     }
   }
 
@@ -1818,7 +1657,20 @@ export class PrepScene3D {
     this.fog.density = 0.016;
     this.fog.color.set('#0b131d');
 
-    // Moody rainy exterior framing Daniel's lit house & open garage with sedan visible
+    // Keep authoritative Volvo 240 parked cleanly in Daniel's garage for the title screen preview
+    this.vehicleGroup.position.set(-2.2, 0, 0.2);
+    this.vehicleGroup.rotation.y = 0;
+    this.applyPrepVolvoState({
+      headlightsOn: false,
+      steerAngle: 0,
+      wheelSpin: 0,
+      fuelL: 20,
+      inVehicle: false,
+      refuelingOpen: false,
+      dt,
+    });
+
+    // Moody rainy exterior framing Daniel's lit house & open garage with Volvo 240 visible
     const sway = Math.sin(this.elapsed * 0.28);
     this.camera.fov = 48;
     this.camera.updateProjectionMatrix();
@@ -1862,11 +1714,18 @@ export class PrepScene3D {
     this.garageLight.intensity = 18 * evalState.garageLightIntensity;
     this.garageTubeMat.emissiveIntensity = 2.4 * evalState.garageLightIntensity;
 
-    // Reset sedan neatly in garage during opening cinematic
+    // Park authoritative Volvo 240 neatly in garage during opening cinematic
     this.vehicleGroup.position.set(-2.2, 0, 0.2);
     this.vehicleGroup.rotation.y = 0;
-    this.vehicleHeadlightL.intensity = 0;
-    this.vehicleHeadlightR.intensity = 0;
+    this.applyPrepVolvoState({
+      headlightsOn: false,
+      steerAngle: 0,
+      wheelSpin: 0,
+      fuelL: 20,
+      inVehicle: false,
+      refuelingOpen: false,
+      dt,
+    });
 
     this.fog.density = evalState.shot.id === 'factory_exit' ? 0.02 : 0.015;
     this.fog.color.set('#0b131d');
@@ -1917,6 +1776,87 @@ export class PrepScene3D {
     this.renderer.render(this.scene, this.camera);
   }
 
+  /**
+   * Renders Daniel Miller's ~60-second October 2013 Epilogue reusing the existing
+   * house, kitchen table, Volvo keys, and single shared WebGLRenderer.
+   */
+  public renderEpilogueFrame(evalState: EpilogueEvaluation, dt: number): void {
+    const isMorning = evalState.backdrop !== 'clearing_cabin';
+    this.garageLight.intensity = isMorning ? 6 : 12;
+    this.garageTubeMat.emissiveIntensity = isMorning ? 0.6 : 1.5;
+
+    // Monitor stays dimmed in the quiet October morning
+    if (this.monitorScreenMat.map !== this.textures.desktopDimTexture) {
+      this.monitorScreenMat.map = this.textures.desktopDimTexture;
+      this.monitorScreenMat.emissiveMap = this.textures.desktopDimTexture;
+      this.monitorScreenMat.needsUpdate = true;
+    }
+    this.monitorScreenMat.emissiveIntensity = 0.22;
+
+    // Keys gently settle back down on the wooden surface during shot_04_familiar_objects
+    this.keysPropGroup.visible = true;
+    const settlingT =
+      evalState.shotId === 'shot_04_familiar_objects'
+        ? Math.max(0, Math.min(1, (evalState.stageTimeS - 35) / 4.5))
+        : evalState.stageTimeS > 39.5
+          ? 1
+          : 0;
+    const liftOffset = (1 - settlingT) * 0.16;
+    this.keysPropGroup.position.set(
+      this.keysBasePos.x,
+      this.keysBasePos.y + liftOffset,
+      this.keysBasePos.z,
+    );
+    this.keysPropGroup.rotation.x = (1 - settlingT) * 0.22;
+
+    // Park authoritative Volvo 240 peacefully back home in the garage/driveway
+    this.vehicleGroup.position.set(-2.2, 0, 0.2);
+    this.vehicleGroup.rotation.y = 0;
+    this.applyPrepVolvoState({
+      headlightsOn: false,
+      steerAngle: 0,
+      wheelSpin: 0,
+      fuelL: 35,
+      inVehicle: false,
+      refuelingOpen: false,
+      dt,
+    });
+
+    // Pale October morning mist vs quiet forest night air
+    this.fog.density = isMorning ? 0.011 : 0.018;
+    this.fog.color.set(isMorning ? '#4e5b66' : '#0c151e');
+
+    if (Math.abs(this.camera.fov - evalState.camera.fov) > 0.05) {
+      this.camera.fov = evalState.camera.fov;
+      this.camera.updateProjectionMatrix();
+    }
+
+    // Frame Daniel's real kitchen table / interior coordinates cleanly
+    if (evalState.shotId === 'shot_03_different_morning' || evalState.shotId === 'shot_04_familiar_objects') {
+      const t = Math.max(0, Math.min(1, (evalState.stageTimeS - 21) / 25));
+      this.camera.position.set(2.9 + t * 0.45, 1.32 - t * 0.06, 4.15 + t * 0.25);
+      this.camera.lookAt(3.85, 0.82, 5.15);
+    } else if (evalState.shotId === 'shot_02_return') {
+      const t = Math.max(0, Math.min(1, (evalState.stageTimeS - 10) / 11));
+      this.camera.position.set(1.6 + t * 1.1, 1.52, 2.8 + t * 1.0);
+      this.camera.lookAt(3.85, 0.95, 5.15);
+    } else if (evalState.shotId === 'shot_05_lingering_mystery' || evalState.shotId === 'shot_06_conclusion') {
+      const t = Math.max(0, Math.min(1, (evalState.stageTimeS - 46) / 14));
+      this.camera.position.set(1.8 + t * 0.8, 1.68, 12.2 + t * 2.4);
+      this.camera.lookAt(1.2, 1.5, 2.5);
+    } else {
+      this.camera.position.set(evalState.camera.pos[0], evalState.camera.pos[1], evalState.camera.pos[2]);
+      this.camera.lookAt(
+        evalState.camera.lookAt[0],
+        evalState.camera.lookAt[1],
+        evalState.camera.lookAt[2],
+      );
+    }
+
+    this.updateRain(isMorning ? dt * 0.15 : dt * 0.5, this.camera.position.x, this.camera.position.z);
+    this.renderer.render(this.scene, this.camera);
+  }
+
   public handleResize(width: number, height: number): void {
     if (width <= 0 || height <= 0) return;
     this.camera.aspect = width / height;
@@ -1924,6 +1864,7 @@ export class PrepScene3D {
   }
 
   public dispose(): void {
+    this.vehicleAdapter.dispose();
     this.textures.dispose();
     for (const d of this.disposables) {
       d.dispose();

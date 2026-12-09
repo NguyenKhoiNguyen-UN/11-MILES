@@ -16,6 +16,50 @@ import {
   type GraphicsQualityPreset,
 } from '../rendering/graphicsPresets';
 import { WorldAssetLibrary } from './worldAssetLibrary';
+import type { AssetManager } from '../assets/assetManager';
+import {
+  WorldAssetStreamer,
+  type WorldAssetStreamerStats,
+} from '../assets/worldAssetStreamer';
+import {
+  CANONICAL_MAP_IDS,
+  WorldPartitionIndex,
+  buildCanonicalNonDrivingManifests,
+  buildJourneyPartitionManifest,
+  type WorldPartitionDiagnostics,
+} from './worldPartition';
+import {
+  LevelStreamingController,
+  type LevelStreamingDiagnostics,
+} from './levelStreamingController';
+import {
+  PredictivePrefetcher,
+  type PredictivePrefetchDiagnostics,
+} from './predictivePrefetcher';
+import {
+  SpatialHashIndex,
+  type SpatialAabb,
+  type SpatialHashDiagnostics,
+} from './spatialHashIndex';
+import {
+  ChunkBvhRegistry,
+  type BvhPrimitiveInput,
+  type ChunkBvhRegistryDiagnostics,
+} from './bvhIndex';
+import {
+  GpuInstancingManager,
+  type GpuInstancingDiagnostics,
+  type InstancingCandidate,
+} from '../rendering/gpuInstancingManager';
+import {
+  StaticBatchingManager,
+  type StaticBatchingDiagnostics,
+} from '../rendering/staticBatchingManager';
+import {
+  HlodManager,
+  type HlodManagerDiagnostics,
+} from '../assets/hlodManager';
+import type { OccluderDescriptor } from '../rendering/occlusionCuller';
 
 export type { GraphicsQualityPreset };
 
@@ -33,6 +77,15 @@ export interface StreamingDiagnostics {
   renderOriginZ: number;
   renderOriginRebaseCount: number;
   graphicsQuality: GraphicsQualityPreset;
+  assetStreaming?: WorldAssetStreamerStats;
+  worldPartition?: WorldPartitionDiagnostics;
+  levelStreaming?: LevelStreamingDiagnostics;
+  predictivePrefetch?: PredictivePrefetchDiagnostics;
+  spatialHash?: SpatialHashDiagnostics;
+  bvh?: ChunkBvhRegistryDiagnostics;
+  instancing?: GpuInstancingDiagnostics;
+  staticBatching?: StaticBatchingDiagnostics;
+  hlod?: HlodManagerDiagnostics;
 }
 
 interface ActiveChunkRecord {
@@ -75,13 +128,27 @@ export class WorldChunkStreamer {
   public readonly worldRoot: THREE.Group;
   public readonly route: ProceduralWorldRoute;
   public readonly library: WorldAssetLibrary;
+  public readonly assetStreamer: WorldAssetStreamer;
+  public readonly partition: WorldPartitionIndex;
+  public readonly levelStreamer: LevelStreamingController;
+  public readonly prefetcher: PredictivePrefetcher;
+  // Phase 10.2.2-A5 Spatial, BVH, Instancing, Batching & HLOD Subsystems
+  public readonly spatialHash: SpatialHashIndex<THREE.Object3D>;
+  public readonly bvhRegistry: ChunkBvhRegistry<THREE.Object3D>;
+  public readonly instancingManager: GpuInstancingManager;
+  public readonly staticBatchingManager: StaticBatchingManager;
+  public readonly hlodManager: HlodManager;
 
+  private readonly assetManagerRef: AssetManager | null;
   private readonly mileSignTextures: Map<number, THREE.Texture>;
   private readonly activeChunks = new Map<number, ActiveChunkRecord>();
   private readonly decorQueue: number[] = [];
+  private instPlacementSeq = 1;
 
   private quality: GraphicsQualityPreset;
   private currentChunkIndex = 0;
+  private lastRouteS = 0;
+  private lastStreamingUpdateMs = 0;
 
   // Render origin rebasing (keeps camera & visible chunks within < 420 m of WebGL origin)
   private originX = 0;
@@ -101,14 +168,105 @@ export class WorldChunkStreamer {
     library: WorldAssetLibrary,
     mileSignTextures: Map<number, THREE.Texture>,
     quality: GraphicsQualityPreset = 'high',
+    assetManager?: AssetManager,
   ) {
     this.route = route;
     this.library = library;
     this.mileSignTextures = mileSignTextures;
     this.quality = quality;
+    this.assetManagerRef = assetManager ?? null;
 
     this.worldRoot = new THREE.Group();
     this.worldRoot.name = 'Phase04_ProceduralWorldRoot';
+
+    // Phase 10.2.2-A4 (FRE-01, FRE-02, FRE-06): World Partition, Level Streaming & Predictive Prefetch
+    const journeyManifest = buildJourneyPartitionManifest(route);
+    this.partition = new WorldPartitionIndex();
+    this.partition.registerMap(journeyManifest);
+    for (const m of buildCanonicalNonDrivingManifests(route.seed)) {
+      this.partition.registerMap(m);
+    }
+
+    this.levelStreamer = new LevelStreamingController(this.partition, {
+      assetManager,
+      loader: {
+        loadCellAsset: async ({ assetId }) => ({
+          assetId,
+          resourceKey: `procedural:${assetId}`,
+          cpuBytes: 8 * 1024,
+          gpuBytes: 16 * 1024,
+          shared: true,
+        }),
+      },
+    });
+    this.prefetcher = new PredictivePrefetcher(this.partition);
+
+    // Phase 10.2.2-A5 (FRE-11, FRE-12, FRE-13, FRE-14, FRE-15)
+    const ledger = assetManager?.memoryBudget.ledger ?? null;
+    this.spatialHash = new SpatialHashIndex<THREE.Object3D>({
+      cellSize: 32,
+      maxCellsPerEntry: 64,
+      ledger,
+      ledgerKey: 'fre11:world_spatial_hash',
+    });
+    this.bvhRegistry = new ChunkBvhRegistry<THREE.Object3D>({
+      ledger,
+      ledgerKey: 'fre12:world_chunk_bvhs',
+    });
+    this.instancingManager = new GpuInstancingManager({ ledger });
+    this.staticBatchingManager = new StaticBatchingManager({ ledger });
+    this.hlodManager = assetManager?.hlodManager ?? new HlodManager({ preset: quality });
+    this.hlodManager.setGraphicsPreset(quality);
+
+    // Phase 10.2.2-A: Coordinate chunk asset streaming lifecycle & future normalized asset bindings
+    // Uses existing procedural WorldAssetLibrary bundles as guaranteed zero-I/O fallbacks.
+    this.assetStreamer = new WorldAssetStreamer(
+      {
+        loadBinding: (_chunkIndex, binding, priority, distanceChunks) => {
+          if (assetManager) {
+            const handle = assetManager.enqueueAssetModel(
+              binding.assetId,
+              () => {
+                const g = new THREE.Group();
+                g.name = `procedural_fallback_${binding.assetId}`;
+                return g;
+              },
+              {
+                variantId: binding.variantId,
+                lodLevel: binding.lodLevel,
+                priority,
+                distanceScore: distanceChunks,
+                sceneTag: 'world_journey',
+                acquireRef: true,
+              },
+            );
+            return {
+              handleId: handle.handleId,
+              requestKey: handle.requestKey,
+              promise: handle.promise.then((res) => ({
+                resourceKey: res.resourceKey ?? handle.requestKey,
+                usedFallback: res.usedFallback,
+              })),
+              cancel: handle.cancel,
+            };
+          }
+          const fallbackKey = `procedural:${binding.assetId}`;
+          return {
+            handleId: 0,
+            requestKey: fallbackKey,
+            promise: Promise.resolve({ resourceKey: fallbackKey, usedFallback: true }),
+            cancel: () => {},
+          };
+        },
+        releaseResource: (resourceKey) => {
+          assetManager?.releaseResource(resourceKey);
+        },
+        onPostUnload: () => {
+          assetManager?.evictUnderMemoryPressure();
+        },
+      },
+      quality,
+    );
   }
 
   public getRenderOrigin(): { x: number; y: number; z: number } {
@@ -118,6 +276,12 @@ export class WorldChunkStreamer {
   public setGraphicsQuality(quality: GraphicsQualityPreset): void {
     if (this.quality === quality) return;
     this.quality = quality;
+    this.assetStreamer.setGraphicsPreset(quality);
+    this.hlodManager.setGraphicsPreset(quality);
+    this.levelStreamer.advanceGeneration();
+    this.bvhRegistry.advanceGeneration();
+    this.staticBatchingManager.advanceGeneration();
+    this.prefetcher.reset();
     // Rebuild active chunks cleanly with the new decorative density & streaming window
     const savedChunk = this.currentChunkIndex;
     this.clearAllChunks();
@@ -140,6 +304,7 @@ export class WorldChunkStreamer {
     this.originY = worldY;
     this.originZ = worldZ;
     this.originRebaseCount += 1;
+    this.partition.recordOriginRebaseCheck();
 
     for (const rec of this.activeChunks.values()) {
       rec.group.position.set(
@@ -156,11 +321,70 @@ export class WorldChunkStreamer {
    * When `syncAllDecor` is true (initial boot or debug teleport), finishes decoration for
    * the immediate visible chunks synchronously so frame 1 is never bare.
    */
-  public updateStreaming(routeS: number, syncAllDecor = false): void {
+  public updateStreaming(routeS: number, syncAllDecor = false, velocityMps?: number): void {
+    const now = this.nowMs();
+    const dtS =
+      this.lastStreamingUpdateMs > 0
+        ? Math.max(0.016, Math.min(0.5, (now - this.lastStreamingUpdateMs) / 1000))
+        : 0.016;
+    const derivedVelocityMps =
+      velocityMps !== undefined
+        ? velocityMps
+        : syncAllDecor
+          ? 0
+          : (routeS - this.lastRouteS) / dtS;
+    this.lastRouteS = routeS;
+    this.lastStreamingUpdateMs = now;
+
     const centerIdx = getChunkIndexForRouteS(routeS);
     this.currentChunkIndex = centerIdx;
+    this.assetStreamer.updatePlayerChunk(centerIdx);
 
+    // Phase 10.2.2-A4 (FRE-01 / FRE-02 / FRE-06): resolve deterministic partition window & predictive prefetch
     const spec = getGraphicsPresetSpec(this.quality);
+    const partitionWin = this.partition.resolvePartitionWindow({
+      mapId: CANONICAL_MAP_IDS.JOURNEY,
+      routeS,
+      preset: this.quality,
+      travelDirection: derivedVelocityMps < -0.25 ? -1 : 1,
+      includeMirrorAdjoining: true,
+    });
+
+    const famfPressureRatio = this.assetManagerRef
+      ? this.assetManagerRef.memoryBudget.ledger.getUtilizationRatios().peak
+      : 0;
+    const prefetchPlan = this.prefetcher.evaluate({
+      mapId: CANONICAL_MAP_IDS.JOURNEY,
+      routeS,
+      velocityMps: derivedVelocityMps,
+      preset: this.quality,
+      activeCellIds: partitionWin.activeCellIds,
+      famfPressureRatio,
+      hasCriticalRequiredPending: this.decorQueue.length > 0,
+      nowMs: now,
+      forceRecompute: syncAllDecor,
+    });
+
+    if (prefetchPlan.cancelCellIds.length > 0) {
+      this.levelStreamer.cancelPrefetchCells(
+        CANONICAL_MAP_IDS.JOURNEY,
+        prefetchPlan.cancelCellIds,
+        prefetchPlan.directionReversed
+          ? 'direction_reversed'
+          : prefetchPlan.teleportDetected
+            ? 'teleport_flush'
+            : 'prefetch_superseded',
+      );
+    }
+
+    this.partition.setPrefetchedCellsSnapshot(prefetchPlan.desiredPrefetchCellIds);
+    this.levelStreamer.reconcile({
+      mapId: CANONICAL_MAP_IDS.JOURNEY,
+      preset: this.quality,
+      desiredActiveCellIds: partitionWin.activeCellIds,
+      keepCellIds: partitionWin.keepCellIds,
+      desiredPrefetchCellIds: prefetchPlan.desiredPrefetchCellIds,
+    });
     const loadBehind = spec.chunkLoadBehind;
     const loadAhead = spec.chunkLoadAhead;
     const keepBehind = loadBehind + 1; // Hysteresis prevents thrashing on reverse/seam crossing
@@ -193,6 +417,10 @@ export class WorldChunkStreamer {
         this.activeChunks.set(idx, rec);
         this.worldRoot.add(rec.group);
         this.decorQueue.push(idx);
+        this.assetStreamer.onChunkLoaded(idx, rec.chunkId, [
+          { assetId: 'forest_ground_procedural', lodLevel: 'LOD0', instanced: true },
+          { assetId: 'road_asphalt_procedural', lodLevel: 'LOD0', instanced: false },
+        ]);
       }
     }
 
@@ -224,6 +452,11 @@ export class WorldChunkStreamer {
       this.populateChunkForestAndDecor(currRec);
       currRec.decorBuilt = true;
     }
+
+    // 4. Advance incremental chunk asset preload budget (non-blocking)
+    this.assetStreamer.processFrameBudget(
+      syncAllDecor ? { maxOps: desiredOrder.length * 2, maxMs: 6 } : undefined,
+    );
   }
 
   private nowMs(): number {
@@ -299,12 +532,17 @@ export class WorldChunkStreamer {
       this.buildRedLightThreshold(desc, anchorX, anchorY, anchorZ, group, ownedGeometries, ownedMaterials);
     }
 
+    // 7. Final Stretch Dead-End Timber Clearing Barricade at exact 18,702.784 m (final chunk)
+    if (desc.chunkIndex === TOTAL_LOGICAL_CHUNKS - 1) {
+      this.buildFinalClearingBarrier(anchorX, anchorY, anchorZ, group, ownedGeometries, ownedMaterials);
+    }
+
     const elapsed = this.nowMs() - t0;
     this.lastChunkBuildMs = Number(elapsed.toFixed(2));
     this.maxChunkBuildMs = Math.max(this.maxChunkBuildMs, this.lastChunkBuildMs);
     this.totalChunksBuilt += 1;
 
-    return {
+    const rec: ActiveChunkRecord = {
       chunkIndex,
       chunkId: desc.chunkId,
       descriptor: desc,
@@ -316,6 +554,8 @@ export class WorldChunkStreamer {
       ownedMaterials,
       decorBuilt: false,
     };
+    this.rebuildChunkSpatialStructures(rec);
+    return rec;
   }
 
   private createRoadAndShoulderGeometries(
@@ -805,6 +1045,67 @@ export class WorldChunkStreamer {
   }
 
   /**
+   * Grounded fictional dead-end timber road barrier at the end of the 1,000 m Final Stretch
+   * (18,702.784 m), providing a physical arrival destination for the Volvo 240.
+   */
+  private buildFinalClearingBarrier(
+    anchorX: number,
+    anchorY: number,
+    anchorZ: number,
+    group: THREE.Group,
+    ownedGeometries: THREE.BufferGeometry[],
+    ownedMaterials: THREE.Material[],
+  ): void {
+    const f = this.route.sampleAt(CANONICAL_TOTAL_JOURNEY_METERS - 2.0);
+    const barrierGroup = new THREE.Group();
+
+    const postGeo = new THREE.BoxGeometry(0.24, 1.45, 0.24);
+    const beamGeo = new THREE.BoxGeometry(7.6, 0.24, 0.14);
+    const reflGeo = new THREE.BoxGeometry(0.42, 0.16, 0.16);
+    ownedGeometries.push(postGeo, beamGeo, reflGeo);
+
+    const timberMat = new THREE.MeshStandardMaterial({
+      color: 0x4b3f33,
+      roughness: 0.88,
+      metalness: 0.04,
+    });
+    const reflMat = new THREE.MeshStandardMaterial({
+      color: 0xe68a3c,
+      emissive: 0xb85c1e,
+      emissiveIntensity: 0.9,
+      roughness: 0.28,
+    });
+    ownedMaterials.push(timberMat, reflMat);
+
+    for (const px of [-3.4, 0, 3.4]) {
+      const post = new THREE.Mesh(postGeo, timberMat);
+      post.position.set(px, 0.72, 0);
+      barrierGroup.add(post);
+    }
+
+    const upperBeam = new THREE.Mesh(beamGeo, timberMat);
+    upperBeam.position.set(0, 1.12, 0.08);
+    const lowerBeam = new THREE.Mesh(beamGeo, timberMat);
+    lowerBeam.position.set(0, 0.62, 0.08);
+    barrierGroup.add(upperBeam, lowerBeam);
+
+    for (const rx of [-2.4, -0.8, 0.8, 2.4]) {
+      const refl = new THREE.Mesh(reflGeo, reflMat);
+      refl.position.set(rx, 1.12, 0.12);
+      barrierGroup.add(refl);
+    }
+
+    // Restrained dawn-gray clearing fill light so the dead-end timber barrier reads clearly
+    const dawnFill = new THREE.PointLight(0x9fb4c7, 14, 48, 1.5);
+    dawnFill.position.set(0, 4.2, -4.0);
+    barrierGroup.add(dawnFill);
+
+    barrierGroup.position.set(f.x - anchorX, f.y - anchorY, f.z - anchorZ);
+    barrierGroup.rotation.y = -f.headingRad;
+    group.add(barrierGroup);
+  }
+
+  /**
    * Priority 2: Populates layered, noise-clustered forest & natural undergrowth for one chunk.
    * - Near layer (5.5 - 24 m): 4 detailed composite tree species (pine, spruce, birch, dead snag),
    *   multi-frond ferns, woodland shrubs, mossy boulders, and fallen logs.
@@ -1078,9 +1379,36 @@ export class WorldChunkStreamer {
     this.addInstanced(rec.group, this.library.rockGeo, this.library.rockMaterial, rockMats);
     this.addInstanced(rec.group, this.library.fallenLogGeo, barkMat, logMats);
 
+    // Record instanced batch telemetry for Phase 10.2.2-A asset streaming diagnostics
+    const batchRecords: Array<[string, string, 'LOD0' | 'LOD1' | 'LOD2', number, number]> = [
+      ['pine', 'forest_ground_procedural', 'LOD0', pineMats.length, pineMats.length > 0 ? 2 : 0],
+      ['spruce', 'forest_ground_procedural', 'LOD0', spruceMats.length, spruceMats.length > 0 ? 2 : 0],
+      ['birch', 'forest_ground_procedural', 'LOD0', birchMats.length, birchMats.length > 0 ? 2 : 0],
+      ['snag', 'forest_ground_procedural', 'LOD0', snagMats.length, snagMats.length > 0 ? 1 : 0],
+      ['mid_conifer', 'forest_ground_procedural', 'LOD1', midMats.length, midMats.length > 0 ? 2 : 0],
+      ['far_canopy', 'forest_ground_procedural', 'LOD2', farMats.length, farMats.length > 0 ? 1 : 0],
+      ['undergrowth_props', 'forest_ground_procedural', 'LOD0', fernMats.length + shrubMats.length + rockMats.length + logMats.length, 4],
+    ];
+    for (const [variantId, assetId, lodLevel, count, drawCalls] of batchRecords) {
+      if (count <= 0) continue;
+      this.assetStreamer.recordInstancedBatch(rec.chunkIndex, {
+        batchKey: `${rec.chunkIndex}:${variantId}`,
+        assetId,
+        variantId,
+        lodLevel,
+        instanceCount: count,
+        drawCalls,
+        usesFallbackProcedural: true,
+      });
+    }
+
     const elapsed = this.nowMs() - t0;
     this.lastChunkBuildMs = Number(elapsed.toFixed(2));
     this.maxChunkBuildMs = Math.max(this.maxChunkBuildMs, this.lastChunkBuildMs);
+
+    // Refresh FRE-11 SpatialHash, FRE-12 Chunk BVH, and FRE-15 HLOD cluster after forest decor commits
+    rec.decorBuilt = true;
+    this.rebuildChunkSpatialStructures(rec);
   }
 
   private addInstanced(
@@ -1092,26 +1420,203 @@ export class WorldChunkStreamer {
     castShadow = false,
   ): void {
     if (matrices.length === 0) return;
-    const inst = new THREE.InstancedMesh(geo, mat, matrices.length);
+    const cellId = group.name.replace(/^Chunk_/, '') || 'chunk_unknown';
+    const candidates: InstancingCandidate[] = [];
     for (let i = 0; i < matrices.length; i++) {
-      inst.setMatrixAt(i, matrices[i]);
-      if (colors && colors[i]) {
-        inst.setColorAt(i, colors[i]);
+      candidates.push({
+        placementId: `${cellId}:inst:${this.instPlacementSeq++}`,
+        mapId: CANONICAL_MAP_IDS.JOURNEY,
+        cellId,
+        assetId: `world_inst_${geo.uuid.slice(0, 8)}`,
+        preset: this.quality,
+        lodLevel: 'LOD0',
+        geometry: geo,
+        material: mat,
+        matrix: matrices[i],
+        color: colors ? colors[i] : undefined,
+        castShadow,
+        receiveShadow: castShadow,
+      });
+    }
+
+    const built = this.instancingManager.buildClustersForCell(candidates);
+    for (const cluster of built.clusters) {
+      group.add(cluster.mesh);
+    }
+    // Render any cleanly-rejected candidates (e.g. negative determinant) as exact individual meshes
+    for (const rej of built.rejected) {
+      const m = new THREE.Mesh(rej.candidate.geometry, rej.candidate.material);
+      m.applyMatrix4(rej.candidate.matrix);
+      m.castShadow = rej.candidate.castShadow;
+      m.receiveShadow = rej.candidate.receiveShadow;
+      group.add(m);
+    }
+  }
+
+  /**
+   * Populates canonical global-coordinate SpatialHash (FRE-11), chunk-local FlatBVH (FRE-12),
+   * and distant-canopy HLOD registration (FRE-15, strictly bypassed in Ultimate).
+   */
+  private rebuildChunkSpatialStructures(rec: ActiveChunkRecord): void {
+    this.spatialHash.removeByOwnerCell(rec.chunkId);
+    const bvhPrims: BvhPrimitiveInput<THREE.Object3D>[] = [];
+    const childRenderablesForHlod: THREE.Object3D[] = [];
+    let farCanopyMesh: THREE.Object3D | null = null;
+    let objSeq = 0;
+
+    rec.group.updateMatrixWorld(true);
+    const localBox = new THREE.Box3();
+    const tmpBox = new THREE.Box3();
+
+    for (const child of rec.group.children) {
+      if (!(child instanceof THREE.Mesh)) continue;
+      const geo = child.geometry;
+      if (!geo) continue;
+      if (!geo.boundingBox) geo.computeBoundingBox();
+
+      let boxValid = false;
+      if (child instanceof THREE.InstancedMesh && child.boundingBox && !child.boundingBox.isEmpty()) {
+        localBox.copy(child.boundingBox);
+        boxValid = true;
+      } else if (geo.boundingBox && !geo.boundingBox.isEmpty()) {
+        localBox.copy(geo.boundingBox);
+        if (!child.matrix.equals(new THREE.Matrix4())) {
+          tmpBox.copy(localBox).applyMatrix4(child.matrix);
+          localBox.copy(tmpBox);
+        }
+        boxValid = true;
+      }
+
+      const globalBounds: SpatialAabb = boxValid
+        ? {
+            minX: localBox.min.x + rec.anchorX,
+            minY: localBox.min.y + rec.anchorY,
+            minZ: localBox.min.z + rec.anchorZ,
+            maxX: localBox.max.x + rec.anchorX,
+            maxY: localBox.max.y + rec.anchorY,
+            maxZ: localBox.max.z + rec.anchorZ,
+          }
+        : {
+            minX: Number.NaN,
+            minY: Number.NaN,
+            minZ: Number.NaN,
+            maxX: Number.NaN,
+            maxY: Number.NaN,
+            maxZ: Number.NaN,
+          };
+
+      const entryId = `${rec.chunkId}:obj:${objSeq++}`;
+      this.spatialHash.insert({
+        id: entryId,
+        mapId: CANONICAL_MAP_IDS.JOURNEY,
+        ownerCellId: rec.chunkId,
+        bounds: globalBounds,
+        isStatic: true,
+        payload: child,
+      });
+
+      bvhPrims.push({
+        id: entryId,
+        mapId: CANONICAL_MAP_IDS.JOURNEY,
+        ownerCellId: rec.chunkId,
+        bounds: globalBounds,
+        payload: child,
+      });
+
+      // Track mid/far foliage clusters for optional non-Ultimate HLOD switching
+      if (child instanceof THREE.InstancedMesh) {
+        if (child.geometry === this.library.farCanopyClusterGeo) {
+          farCanopyMesh = child;
+        } else if (
+          child.geometry === this.library.midTreeTrunkGeo ||
+          child.geometry === this.library.midTreeFoliageGeo
+        ) {
+          childRenderablesForHlod.push(child);
+        }
       }
     }
-    inst.instanceMatrix.needsUpdate = true;
-    if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
-    inst.castShadow = castShadow;
-    inst.receiveShadow = castShadow;
-    inst.computeBoundingSphere();
-    group.add(inst);
+
+    this.bvhRegistry.publishChunkBvh(rec.chunkId, CANONICAL_MAP_IDS.JOURNEY, bvhPrims);
+
+    // Register chunk mid-forest -> far-canopy HLOD cluster (strictly bypassed when preset === 'ultimate')
+    if (farCanopyMesh && childRenderablesForHlod.length > 0 && rec.decorBuilt) {
+      const rootBounds = this.bvhRegistry.getChunkTree(rec.chunkId)?.getRootBounds();
+      if (rootBounds) {
+        this.hlodManager.registerCluster({
+          clusterId: `hlod:${rec.chunkId}:canopy`,
+          mapId: CANONICAL_MAP_IDS.JOURNEY,
+          cellId: rec.chunkId,
+          proxyAssetId: `procedural:hlod_canopy:${rec.chunkId}`,
+          bounds: rootBounds,
+          childRenderables: childRenderablesForHlod,
+          prebuiltProxy: farCanopyMesh,
+        });
+      }
+    }
+  }
+
+  /**
+   * Returns active chunk renderables, shadow casters, and certified opaque static occluders
+   * for per-pass FRE-09 / FRE-10 / FRE-18 visibility culling in `ElevenMilesScene`.
+   */
+  public getOptimizationTargets(): {
+    readonly renderables: THREE.Object3D[];
+    readonly shadowCasters: THREE.Object3D[];
+    readonly occluders: OccluderDescriptor[];
+  } {
+    const renderables: THREE.Object3D[] = [];
+    const shadowCasters: THREE.Object3D[] = [];
+    const occluders: OccluderDescriptor[] = [];
+
+    for (const rec of this.activeChunks.values()) {
+      for (const child of rec.group.children) {
+        if (child instanceof THREE.Mesh) {
+          renderables.push(child);
+          if (child.castShadow) {
+            shadowCasters.push(child);
+          }
+          // Only explicitly certified opaque static solid structures may act as occluders
+          if (child.userData?.isOpaqueStaticOccluder === true && child.geometry?.boundingBox) {
+            const bb = child.geometry.boundingBox;
+            const px = rec.group.position.x;
+            const py = rec.group.position.y;
+            const pz = rec.group.position.z;
+            occluders.push({
+              id: `${rec.chunkId}:occ:${child.id}`,
+              bounds: {
+                minX: bb.min.x + px,
+                minY: bb.min.y + py,
+                minZ: bb.min.z + pz,
+                maxX: bb.max.x + px,
+                maxY: bb.max.y + py,
+                maxZ: bb.max.z + pz,
+              },
+              isOpaqueStaticOccluder: true,
+              transparent: false,
+              alphaTest: 0,
+              isFoliage: false,
+              isDynamic: false,
+            });
+          }
+        }
+      }
+    }
+
+    return { renderables, shadowCasters, occluders };
   }
 
   private disposeChunkRecord(rec: ActiveChunkRecord): void {
     this.worldRoot.remove(rec.group);
-    // Dispose InstancedMesh instance buffers without touching shared library geometry/material
+    // Cleanly remove chunk entries from all A5 spatial / instancing / batching / HLOD structures
+    this.spatialHash.removeByOwnerCell(rec.chunkId);
+    this.bvhRegistry.removeChunk(rec.chunkId);
+    this.instancingManager.removeCell(rec.chunkId);
+    this.staticBatchingManager.removeCell(rec.chunkId);
+    this.hlodManager.removeCell(rec.chunkId);
+
+    // Dispose any non-FRE13 InstancedMesh instance buffers without touching shared library geometry/material
     rec.group.traverse((obj) => {
-      if (obj instanceof THREE.InstancedMesh) {
+      if (obj instanceof THREE.InstancedMesh && !obj.userData?.fre13InstancedCluster) {
         obj.dispose();
       }
     });
@@ -1119,6 +1624,7 @@ export class WorldChunkStreamer {
     for (const m of rec.ownedMaterials) m.dispose();
     rec.ownedGeometries.length = 0;
     rec.ownedMaterials.length = 0;
+    this.assetStreamer.onChunkUnloaded(rec.chunkIndex);
     this.totalChunksDisposed += 1;
   }
 
@@ -1128,6 +1634,14 @@ export class WorldChunkStreamer {
     }
     this.activeChunks.clear();
     this.decorQueue.length = 0;
+    this.spatialHash.clearMap(CANONICAL_MAP_IDS.JOURNEY);
+    this.bvhRegistry.clearMap(CANONICAL_MAP_IDS.JOURNEY);
+    this.instancingManager.clearMap(CANONICAL_MAP_IDS.JOURNEY);
+    this.staticBatchingManager.clearMap(CANONICAL_MAP_IDS.JOURNEY);
+    this.hlodManager.clearMap(CANONICAL_MAP_IDS.JOURNEY);
+    this.assetStreamer.clearAll();
+    this.levelStreamer.retireMap(CANONICAL_MAP_IDS.JOURNEY, 'clear_all_chunks');
+    this.prefetcher.reset();
   }
 
   public getDiagnostics(): StreamingDiagnostics {
@@ -1148,6 +1662,15 @@ export class WorldChunkStreamer {
       renderOriginZ: Number(this.originZ.toFixed(1)),
       renderOriginRebaseCount: this.originRebaseCount,
       graphicsQuality: this.quality,
+      assetStreaming: this.assetStreamer.getStats(),
+      worldPartition: this.partition.getDiagnostics(),
+      levelStreaming: this.levelStreamer.getDiagnostics(),
+      predictivePrefetch: this.prefetcher.getDiagnostics(),
+      spatialHash: this.spatialHash.getDiagnostics(),
+      bvh: this.bvhRegistry.getDiagnostics(),
+      instancing: this.instancingManager.getDiagnostics(),
+      staticBatching: this.staticBatchingManager.getDiagnostics(),
+      hlod: this.hlodManager.getDiagnostics(),
     };
   }
 

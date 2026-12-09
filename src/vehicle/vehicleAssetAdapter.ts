@@ -1,8 +1,12 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { resolveAssetUrl } from '../rendering/graphicsPresets';
+import {
+  computeExteriorMirrorPlanarBasis,
+  createExteriorMirrorGlassMaterial,
+} from '../rendering/vehicleMirrorSystem';
 import type { StoryVehicleEffects } from '../story/storyDirector';
 import type { CockpitControlId, CockpitState } from './cockpitState';
+import { sharedVolvoAssetCache, type SharedGlbFetcher } from './sharedVolvoAsset';
 import {
   VOLVO_240_PHYSICS_CONFIG,
   type VehiclePhysicsState,
@@ -104,6 +108,10 @@ export class VehicleAssetAdapter {
   private telltaleMats: THREE.MeshStandardMaterial[] = [];
   private interiorMirrorMat: THREE.MeshStandardMaterial | null = null;
   private interiorMirrorMesh: THREE.Mesh | null = null;
+  private leftExteriorMirrorMesh: THREE.Mesh | null = null;
+  private rightExteriorMirrorMesh: THREE.Mesh | null = null;
+  private leftExteriorMirrorMat: THREE.ShaderMaterial | null = null;
+  private rightExteriorMirrorMat: THREE.ShaderMaterial | null = null;
   private fallbackMirrorTex: THREE.CanvasTexture | null = null;
   private tripCanvas: HTMLCanvasElement | null = null;
   private tripTexture: THREE.CanvasTexture | null = null;
@@ -266,6 +274,35 @@ export class VehicleAssetAdapter {
     return this.interiorMirrorMesh;
   }
 
+  public getLeftExteriorMirrorMesh(): THREE.Mesh | null {
+    return this.leftExteriorMirrorMesh;
+  }
+
+  public getRightExteriorMirrorMesh(): THREE.Mesh | null {
+    return this.rightExteriorMirrorMesh;
+  }
+
+  /**
+   * Binds a real-time reflection RenderTarget texture independently to either
+   * `Mirror_Face_FL` (left) or `Mirror_Face_FR` (right) without altering original GLB geometry.
+   */
+  public setExteriorMirrorTexture(side: 'left' | 'right', texture: THREE.Texture | null): void {
+    const mat = side === 'left' ? this.leftExteriorMirrorMat : this.rightExteriorMirrorMat;
+    if (!mat) return;
+    if (texture) {
+      mat.uniforms.tReflection.value = texture;
+      mat.uniforms.uHasTexture.value = 1.0;
+      mat.uniforms.uTextureIsSrgb.value = texture.colorSpace === THREE.SRGBColorSpace ? 1.0 : 0.0;
+    } else if (this.fallbackMirrorTex) {
+      mat.uniforms.tReflection.value = this.fallbackMirrorTex;
+      mat.uniforms.uHasTexture.value = 1.0;
+      mat.uniforms.uTextureIsSrgb.value = 1.0;
+    } else {
+      mat.uniforms.tReflection.value = null;
+      mat.uniforms.uHasTexture.value = 0.0;
+    }
+  }
+
   /**
    * Creates a restrained interior perimeter condensation / fictional frost layer aligned to
    * the Volvo 240 windshield inner plane. Keeps the center driver sightline clear for readability.
@@ -417,13 +454,14 @@ export class VehicleAssetAdapter {
   }
 
   /**
-   * Loads the supplied high-detail Volvo240.glb preserving all original geometry,
-   * textures, and mechanical pivots. Falls back transparently to the temporary sedan
-   * if the GLB is unavailable or forceFallback is set.
+   * Loads the supplied high-detail Volvo240.glb via the single authoritative shared cache,
+   * preserving 100% of original geometry, textures, and mechanical pivots without duplicate downloads.
+   * Falls back transparently to the temporary sedan ONLY if forceFallback is set or loading fails.
    */
   public async load(options?: {
     url?: string;
     forceFallback?: boolean;
+    fetcher?: SharedGlbFetcher;
   }): Promise<VehicleAssetLoadReport> {
     if (this.disposed) return this.getLoadReport();
 
@@ -434,15 +472,13 @@ export class VehicleAssetAdapter {
     }
 
     try {
-      const loader = new GLTFLoader();
-      const gltf = await new Promise<{ scene: THREE.Group; scenes?: THREE.Group[] }>(
-        (resolve, reject) => {
-          loader.load(url, resolve, undefined, reject);
-        },
-      );
+      const clonedScene = await sharedVolvoAssetCache.acquireClone({
+        url,
+        fetcher: options?.fetcher,
+      });
 
       if (this.disposed) return this.getLoadReport();
-      this.mountSuppliedGlb(gltf.scene);
+      this.mountSuppliedGlb(clonedScene);
       return this.getLoadReport();
     } catch {
       if (this.disposed) return this.getLoadReport();
@@ -567,11 +603,65 @@ export class VehicleAssetAdapter {
 
     this.visualRoot.add(glbScene);
     this.mountInteriorRearviewMirror();
+    this.bindExteriorSideMirrors(glbScene);
     this.mountLiveTripDisplay();
     this.activeTriangles = triCount;
     this.archivedHiddenCount = archivedHidden;
     this.textureCount = seenTextures.size;
     this.bindAllMappedPivots(glbScene);
+  }
+
+  /**
+   * Locates and binds the actual left (`Mirror_Face_FL`) and right (`Mirror_Face_FR`)
+   * exterior mirror glass surfaces inside Volvo240.glb independently, preserving original
+   * mirror housings, mounting positions, and geometry while enabling planar-projected
+   * real-time environmental reflections.
+   */
+  private bindExteriorSideMirrors(sceneRoot: THREE.Object3D): void {
+    const leftNorm = this.normalizeNodeName(VOLVO_240_MAPPING.nodes.mirrors.leftFace);
+    const rightNorm = this.normalizeNodeName(VOLVO_240_MAPPING.nodes.mirrors.rightFace);
+
+    let foundLeft: THREE.Mesh | null = null;
+    let foundRight: THREE.Mesh | null = null;
+    this.leftExteriorMirrorMat = null;
+    this.rightExteriorMirrorMat = null;
+
+    sceneRoot.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      const norm = this.normalizeNodeName(obj.name);
+      if (norm === leftNorm && !foundLeft) {
+        foundLeft = obj;
+      } else if (norm === rightNorm && !foundRight) {
+        foundRight = obj;
+      }
+    });
+
+    this.leftExteriorMirrorMesh = foundLeft;
+    this.rightExteriorMirrorMesh = foundRight;
+
+    this.root.updateMatrixWorld(true);
+
+    if (foundLeft) {
+      const leftMesh: THREE.Mesh = foundLeft;
+      const basisL = computeExteriorMirrorPlanarBasis(leftMesh, this.root);
+      const matL = createExteriorMirrorGlassMaterial(basisL, this.fallbackMirrorTex);
+      if (this.fallbackMirrorTex) {
+        matL.uniforms.uTextureIsSrgb.value = 1.0;
+      }
+      leftMesh.material = matL;
+      this.leftExteriorMirrorMat = matL;
+    }
+
+    if (foundRight) {
+      const rightMesh: THREE.Mesh = foundRight;
+      const basisR = computeExteriorMirrorPlanarBasis(rightMesh, this.root);
+      const matR = createExteriorMirrorGlassMaterial(basisR, this.fallbackMirrorTex);
+      if (this.fallbackMirrorTex) {
+        matR.uniforms.uTextureIsSrgb.value = 1.0;
+      }
+      rightMesh.material = matR;
+      this.rightExteriorMirrorMat = matR;
+    }
   }
 
   /**
@@ -837,8 +927,23 @@ export class VehicleAssetAdapter {
       addPivot(name, [0.442 - idx * 0.006, 0.932, 0.65], [0.005, 0.008, 0.008]);
     });
 
+    // Fallback exterior mirror face placeholders so mirror bindings remain testable even in fallback mode
+    const fallbackMirrorGeo = new THREE.PlaneGeometry(0.14, 0.08);
+    const mirrorFaceFL = new THREE.Mesh(fallbackMirrorGeo, darkMat);
+    mirrorFaceFL.name = VOLVO_240_MAPPING.nodes.mirrors.leftFace;
+    mirrorFaceFL.position.set(0.797, 1.03, 0.507);
+    mirrorFaceFL.rotation.y = Math.PI + 0.36;
+    group.add(mirrorFaceFL);
+
+    const mirrorFaceFR = new THREE.Mesh(fallbackMirrorGeo.clone(), darkMat);
+    mirrorFaceFR.name = VOLVO_240_MAPPING.nodes.mirrors.rightFace;
+    mirrorFaceFR.position.set(-0.797, 1.03, 0.507);
+    mirrorFaceFR.rotation.y = Math.PI - 0.36;
+    group.add(mirrorFaceFR);
+
     this.visualRoot.add(group);
     this.mountInteriorRearviewMirror();
+    this.bindExteriorSideMirrors(group);
 
     let tris = 0;
     group.traverse((o) => {
@@ -1487,11 +1592,17 @@ export class VehicleAssetAdapter {
       }
     }
 
-    // Rearview mirror subtle atmospheric reflection tint
+    // Rearview & exterior side mirrors subtle atmospheric reflection tint
+    const threat = options?.rearMirrorThreatGlow ?? 0;
     if (this.interiorMirrorMat) {
-      const threat = options?.rearMirrorThreatGlow ?? 0;
       this.interiorMirrorMat.emissive.setHex(0x6b1b22);
       this.interiorMirrorMat.emissiveIntensity = threat;
+    }
+    if (this.leftExteriorMirrorMat) {
+      this.leftExteriorMirrorMat.uniforms.uThreatGlow.value = threat * 0.65;
+    }
+    if (this.rightExteriorMirrorMat) {
+      this.rightExteriorMirrorMat.uniforms.uThreatGlow.value = threat * 0.65;
     }
   }
 
@@ -1572,6 +1683,10 @@ export class VehicleAssetAdapter {
     this.telltaleMats.length = 0;
     this.interiorMirrorMat = null;
     this.interiorMirrorMesh = null;
+    this.leftExteriorMirrorMesh = null;
+    this.rightExteriorMirrorMesh = null;
+    this.leftExteriorMirrorMat = null;
+    this.rightExteriorMirrorMat = null;
     this.fallbackMirrorTex?.dispose();
     this.fallbackMirrorTex = null;
     this.tripCanvas = null;
@@ -1592,7 +1707,9 @@ export class VehicleAssetAdapter {
 
     node.traverse((obj) => {
       if (obj instanceof THREE.Mesh || obj instanceof THREE.Line || obj instanceof THREE.LineSegments) {
-        if (obj.geometry && !disposedGeos.has(obj.geometry)) {
+        const isSharedGeo = Boolean(obj.userData?.sharedGlbGeometry);
+        const isSharedTex = Boolean(obj.userData?.sharedGlbTextures);
+        if (!isSharedGeo && obj.geometry && !disposedGeos.has(obj.geometry)) {
           disposedGeos.add(obj.geometry);
           obj.geometry.dispose();
         }
@@ -1600,11 +1717,13 @@ export class VehicleAssetAdapter {
         for (const mat of mats) {
           if (!mat || disposedMats.has(mat)) continue;
           disposedMats.add(mat);
-          const std = mat as THREE.MeshStandardMaterial;
-          for (const tex of [std.map, std.normalMap, std.roughnessMap, std.metalnessMap, std.emissiveMap]) {
-            if (tex && !disposedTex.has(tex)) {
-              disposedTex.add(tex);
-              tex.dispose();
+          if (!isSharedTex) {
+            const std = mat as THREE.MeshStandardMaterial;
+            for (const tex of [std.map, std.normalMap, std.roughnessMap, std.metalnessMap, std.emissiveMap]) {
+              if (tex && !disposedTex.has(tex)) {
+                disposedTex.add(tex);
+                tex.dispose();
+              }
             }
           }
           mat.dispose();

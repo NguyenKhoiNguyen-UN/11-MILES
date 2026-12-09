@@ -1,4 +1,20 @@
+import {
+  DEFAULT_KEY_BINDINGS,
+  sanitizeKeyBindings,
+  type KeyBindingMap,
+} from './keybindings';
 import type { StatePermissions, VehicleControlLocks } from './schemas';
+
+export type InputContext =
+  | 'menu'
+  | 'walking'
+  | 'driving'
+  | 'cinematic'
+  | 'paused'
+  | 'dialog'
+  | 'ending';
+
+export type PointerLockStatus = 'unlocked' | 'locked' | 'fallback_drag' | 'error';
 
 export type OneShotAction =
   | 'start_primary'
@@ -50,25 +66,49 @@ export interface CabinPointerState {
   lookDeltaY: number;
 }
 
+export interface VirtualDrivingPatch {
+  accelerate?: boolean;
+  brake?: boolean;
+  steerLeft?: boolean;
+  steerRight?: boolean;
+  handbrake?: boolean;
+}
+
 export interface InputRouterCallbacks {
   getPermissions: () => StatePermissions;
   getControlLocks: () => VehicleControlLocks;
   isMenuState: () => boolean;
   isOpeningState?: () => boolean;
   isCinematicState?: () => boolean;
+  isEndingState?: () => boolean;
+  isDialogOpen?: () => boolean;
   isPaused: () => boolean;
   onAction: (action: OneShotAction) => void;
   onCabinCanvasClick?: (ndcX: number, ndcY: number) => void;
   onVisibilityHidden?: () => void;
+  onWindowBlur?: () => void;
+  onPointerLockStatusChange?: (status: PointerLockStatus) => void;
 }
 
 /**
- * Single-listener centralized input router enforcing state permissions and automatic driving locks.
+ * Single-listener centralized input router enforcing explicit contexts, configurable keybindings,
+ * pointer-lock lifecycle with automatic drag fallback, touch virtual inputs, and automatic driving locks.
  * Guarantees zero duplicate window/document listeners across Start/Restart cycles.
  */
 export class InputRouter {
   private readonly callbacks: InputRouterCallbacks;
   private readonly heldKeys = new Set<string>();
+  private keyBindings: KeyBindingMap = { ...DEFAULT_KEY_BINDINGS };
+  private mouseSensitivity = 1.0;
+  private invertLookY = false;
+  private pointerLockStatus: PointerLockStatus = 'unlocked';
+  private virtualDriving: Required<VirtualDrivingPatch> = {
+    accelerate: false,
+    brake: false,
+    steerLeft: false,
+    steerRight: false,
+    handbrake: false,
+  };
   private pointerVisionHold = false;
   private draggingLook = false;
   private dragStartX = 0;
@@ -88,20 +128,36 @@ export class InputRouter {
   private readonly onMouseDownBound: (e: MouseEvent) => void;
   private readonly onMouseUpBound: (e: MouseEvent) => void;
   private readonly onMouseMoveBound: (e: MouseEvent) => void;
+  private readonly onPointerLockChangeBound: () => void;
+  private readonly onPointerLockErrorBound: () => void;
 
   constructor(callbacks: InputRouterCallbacks) {
     this.callbacks = callbacks;
     this.onKeyDownBound = (e) => this.handleKeyDown(e);
     this.onKeyUpBound = (e) => this.handleKeyUp(e);
-    this.onBlurBound = () => this.clearHeld();
+    this.onBlurBound = () => {
+      this.clearHeld();
+      this.releasePointerLock();
+      this.callbacks.onWindowBlur?.();
+    };
     this.onVisibilityBound = () => {
       if (typeof document !== 'undefined' && document.hidden) {
         this.clearHeld();
+        this.releasePointerLock();
         this.callbacks.onVisibilityHidden?.();
       }
     };
+    this.onPointerLockChangeBound = () => {
+      if (typeof document === 'undefined') return;
+      const locked = document.pointerLockElement !== null;
+      this.setPointerLockStatus(locked ? 'locked' : 'unlocked');
+    };
+    this.onPointerLockErrorBound = () => {
+      this.setPointerLockStatus('fallback_drag');
+    };
     this.onMouseDownBound = (e) => {
       const target = e.target as HTMLElement | null;
+      if (this.callbacks.isDialogOpen?.() || this.callbacks.isPaused()) return;
       if (target && target.tagName === 'CANVAS' && e.button === 0) {
         this.draggingLook = true;
         this.dragStartX = e.clientX;
@@ -116,7 +172,13 @@ export class InputRouter {
       this.draggingLook = false;
       this.dragMoved = false;
 
-      if (wasDragging && !moved && e.button === 0 && !this.callbacks.isPaused()) {
+      if (
+        wasDragging &&
+        !moved &&
+        e.button === 0 &&
+        !this.callbacks.isPaused() &&
+        !this.callbacks.isDialogOpen?.()
+      ) {
         const target = e.target as HTMLElement | null;
         const perms = this.callbacks.getPermissions();
         if (target && target.tagName === 'CANVAS' && perms.cabinControlsAllowed) {
@@ -133,7 +195,7 @@ export class InputRouter {
         this.pointerInsideCanvas = false;
       }
 
-      if (this.callbacks.isPaused()) return;
+      if (this.callbacks.isPaused() || this.callbacks.isDialogOpen?.()) return;
       const perms = this.callbacks.getPermissions();
       const canLook = perms.walkingInputAllowed || perms.cabinControlsAllowed;
       if (!canLook) return;
@@ -150,10 +212,120 @@ export class InputRouter {
       const locked =
         typeof document !== 'undefined' && document.pointerLockElement !== null;
       if (locked || this.draggingLook) {
-        this.pendingLookX += e.movementX || 0;
-        this.pendingLookY += e.movementY || 0;
+        const dySign = this.invertLookY ? -1 : 1;
+        this.pendingLookX += (e.movementX || 0) * this.mouseSensitivity;
+        this.pendingLookY += (e.movementY || 0) * this.mouseSensitivity * dySign;
       }
     };
+  }
+
+  private setPointerLockStatus(status: PointerLockStatus): void {
+    if (this.pointerLockStatus === status) return;
+    this.pointerLockStatus = status;
+    this.callbacks.onPointerLockStatusChange?.(status);
+  }
+
+  public getPointerLockStatus(): PointerLockStatus {
+    return this.pointerLockStatus;
+  }
+
+  /**
+   * Requests Pointer Lock strictly during active gameplay contexts (walking/driving) on a user gesture.
+   * Never attempts pointer lock in menus, dialogs, or paused overlays. Falls back cleanly to drag-to-look.
+   */
+  public requestPointerLock(canvas: HTMLCanvasElement | null): boolean {
+    const ctx = this.getActiveContext();
+    if (ctx !== 'walking' && ctx !== 'driving') {
+      return false;
+    }
+    if (!canvas || typeof canvas.requestPointerLock !== 'function') {
+      this.setPointerLockStatus('fallback_drag');
+      return false;
+    }
+    try {
+      const res = canvas.requestPointerLock() as unknown as Promise<void> | undefined;
+      if (res && typeof res.catch === 'function') {
+        void res.catch(() => {
+          this.setPointerLockStatus('fallback_drag');
+        });
+      }
+      return true;
+    } catch {
+      this.setPointerLockStatus('fallback_drag');
+      return false;
+    }
+  }
+
+  public releasePointerLock(): void {
+    if (typeof document === 'undefined') return;
+    try {
+      if (document.pointerLockElement && typeof document.exitPointerLock === 'function') {
+        document.exitPointerLock();
+      }
+    } catch {
+      // Ignore browser exitPointerLock errors cleanly
+    }
+    if (this.pointerLockStatus === 'locked') {
+      this.setPointerLockStatus('unlocked');
+    }
+  }
+
+  public setKeyBindings(bindings: Partial<KeyBindingMap> | undefined): void {
+    this.keyBindings = sanitizeKeyBindings(bindings);
+  }
+
+  public getKeyBindings(): KeyBindingMap {
+    return { ...this.keyBindings };
+  }
+
+  public setMouseSensitivity(sensitivity: number): void {
+    if (Number.isFinite(sensitivity)) {
+      this.mouseSensitivity = Math.max(0.3, Math.min(2.2, sensitivity));
+    }
+  }
+
+  public setInvertLookY(invert: boolean): void {
+    this.invertLookY = Boolean(invert);
+  }
+
+  public setVirtualDrivingInput(patch: VirtualDrivingPatch): void {
+    this.virtualDriving = {
+      ...this.virtualDriving,
+      ...patch,
+    };
+  }
+
+  public addVirtualLookDelta(dx: number, dy: number): void {
+    if (this.callbacks.isPaused() || this.callbacks.isDialogOpen?.()) return;
+    const perms = this.callbacks.getPermissions();
+    if (!perms.walkingInputAllowed && !perms.cabinControlsAllowed) return;
+    const dySign = this.invertLookY ? -1 : 1;
+    this.pendingLookX += dx * this.mouseSensitivity;
+    this.pendingLookY += dy * this.mouseSensitivity * dySign;
+  }
+
+  public clearVirtualInputs(): void {
+    this.virtualDriving = {
+      accelerate: false,
+      brake: false,
+      steerLeft: false,
+      steerRight: false,
+      handbrake: false,
+    };
+  }
+
+  public getActiveContext(): InputContext {
+    if (this.callbacks.isDialogOpen?.()) return 'dialog';
+    if (this.callbacks.isPaused()) return 'paused';
+    if (this.callbacks.isMenuState()) return 'menu';
+    if (this.callbacks.isEndingState?.()) return 'ending';
+    if (this.callbacks.isOpeningState?.() || this.callbacks.isCinematicState?.()) {
+      return 'cinematic';
+    }
+    const perms = this.callbacks.getPermissions();
+    if (perms.walkingInputAllowed) return 'walking';
+    if (perms.drivingInputAllowed) return 'driving';
+    return 'cinematic';
   }
 
   private updatePointerNdc(e: MouseEvent, canvas: HTMLCanvasElement): void {
@@ -174,12 +346,15 @@ export class InputRouter {
     window.addEventListener('mousemove', this.onMouseMoveBound);
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', this.onVisibilityBound);
+      document.addEventListener('pointerlockchange', this.onPointerLockChangeBound);
+      document.addEventListener('pointerlockerror', this.onPointerLockErrorBound);
     }
     this.attached = true;
   }
 
   public dispose(): void {
     if (!this.attached || typeof window === 'undefined') return;
+    this.releasePointerLock();
     window.removeEventListener('keydown', this.onKeyDownBound);
     window.removeEventListener('keyup', this.onKeyUpBound);
     window.removeEventListener('blur', this.onBlurBound);
@@ -188,23 +363,21 @@ export class InputRouter {
     window.removeEventListener('mousemove', this.onMouseMoveBound);
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this.onVisibilityBound);
+      document.removeEventListener('pointerlockchange', this.onPointerLockChangeBound);
+      document.removeEventListener('pointerlockerror', this.onPointerLockErrorBound);
     }
-    this.heldKeys.clear();
-    this.pointerVisionHold = false;
-    this.draggingLook = false;
-    this.dragMoved = false;
-    this.pendingLookX = 0;
-    this.pendingLookY = 0;
+    this.clearHeld();
     this.pointerInsideCanvas = false;
     this.attached = false;
   }
 
   public getActiveListenerCount(): number {
-    return this.attached ? 7 : 0;
+    return this.attached ? 9 : 0;
   }
 
   public clearHeld(): void {
     this.heldKeys.clear();
+    this.clearVirtualInputs();
     this.pointerVisionHold = false;
     this.draggingLook = false;
     this.dragMoved = false;
@@ -217,16 +390,24 @@ export class InputRouter {
   }
 
   /**
-   * Resolves current driving controls strictly filtered by state permissions and control locks.
-   * When drivingLocked is true (e.g., STORY_CINEMATIC or loss-of-vision autopilot), driving inputs are disabled.
+   * Resolves current driving controls strictly filtered by state permissions, dialog isolation,
+   * and control locks. Never leaks driving inputs during menus, dialogs, pause, or cinematics.
    */
   public getDrivingInput(): DrivingInputFrame {
+    const ctx = this.getActiveContext();
     const perms = this.callbacks.getPermissions();
     const locks = this.callbacks.getControlLocks();
     const visionObscuredRequested =
-      perms.cabinControlsAllowed && (this.heldKeys.has('KeyC') || this.pointerVisionHold);
+      ctx === 'driving' &&
+      perms.cabinControlsAllowed &&
+      (this.heldKeys.has('KeyC') || this.pointerVisionHold);
 
-    if (!perms.drivingInputAllowed || locks.drivingLocked || visionObscuredRequested) {
+    if (
+      ctx !== 'driving' ||
+      !perms.drivingInputAllowed ||
+      locks.drivingLocked ||
+      visionObscuredRequested
+    ) {
       return {
         accelerate: false,
         brake: false,
@@ -237,12 +418,25 @@ export class InputRouter {
       };
     }
 
+    const kb = this.keyBindings;
     return {
-      accelerate: this.heldKeys.has('KeyW') || this.heldKeys.has('ArrowUp'),
-      brake: this.heldKeys.has('KeyS') || this.heldKeys.has('ArrowDown'),
-      steerLeft: this.heldKeys.has('KeyA') || this.heldKeys.has('ArrowLeft'),
-      steerRight: this.heldKeys.has('KeyD') || this.heldKeys.has('ArrowRight'),
-      handbrake: this.heldKeys.has('Space'),
+      accelerate:
+        this.heldKeys.has(kb.accelerate) ||
+        this.heldKeys.has('ArrowUp') ||
+        this.virtualDriving.accelerate,
+      brake:
+        this.heldKeys.has(kb.brake) ||
+        this.heldKeys.has('ArrowDown') ||
+        this.virtualDriving.brake,
+      steerLeft:
+        this.heldKeys.has(kb.steerLeft) ||
+        this.heldKeys.has('ArrowLeft') ||
+        this.virtualDriving.steerLeft,
+      steerRight:
+        this.heldKeys.has(kb.steerRight) ||
+        this.heldKeys.has('ArrowRight') ||
+        this.virtualDriving.steerRight,
+      handbrake: this.heldKeys.has(kb.handbrake) || this.virtualDriving.handbrake,
       visionObscuredRequested,
     };
   }
@@ -268,13 +462,14 @@ export class InputRouter {
    * Resolves first-person walking & preparation-street driving inputs + consumes mouse-look deltas.
    */
   public consumePrepInput(): PrepInputFrame {
+    const ctx = this.getActiveContext();
     const perms = this.callbacks.getPermissions();
     const lookDeltaX = this.pendingLookX;
     const lookDeltaY = this.pendingLookY;
     this.pendingLookX = 0;
     this.pendingLookY = 0;
 
-    if (!perms.walkingInputAllowed || this.callbacks.isPaused()) {
+    if (ctx !== 'walking' || !perms.walkingInputAllowed || this.callbacks.isPaused()) {
       return {
         forward: false,
         backward: false,
@@ -287,11 +482,24 @@ export class InputRouter {
       };
     }
 
+    const kb = this.keyBindings;
     return {
-      forward: this.heldKeys.has('KeyW') || this.heldKeys.has('ArrowUp'),
-      backward: this.heldKeys.has('KeyS') || this.heldKeys.has('ArrowDown'),
-      left: this.heldKeys.has('KeyA') || this.heldKeys.has('ArrowLeft'),
-      right: this.heldKeys.has('KeyD') || this.heldKeys.has('ArrowRight'),
+      forward:
+        this.heldKeys.has(kb.accelerate) ||
+        this.heldKeys.has('ArrowUp') ||
+        this.virtualDriving.accelerate,
+      backward:
+        this.heldKeys.has(kb.brake) ||
+        this.heldKeys.has('ArrowDown') ||
+        this.virtualDriving.brake,
+      left:
+        this.heldKeys.has(kb.steerLeft) ||
+        this.heldKeys.has('ArrowLeft') ||
+        this.virtualDriving.steerLeft,
+      right:
+        this.heldKeys.has(kb.steerRight) ||
+        this.heldKeys.has('ArrowRight') ||
+        this.virtualDriving.steerRight,
       turnLeft: this.heldKeys.has('KeyQ'),
       turnRight: this.heldKeys.has('KeyR'),
       lookDeltaX,
@@ -316,8 +524,14 @@ export class InputRouter {
       target &&
         (target.tagName === 'INPUT' ||
           target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
           target.isContentEditable),
     );
+
+    if (this.callbacks.isDialogOpen?.()) {
+      // Dialogs handle their own focus & remapping key capture; never leak to gameplay
+      return;
+    }
 
     if (isTyping) {
       if (e.code === 'Enter' && this.callbacks.isMenuState()) {
@@ -325,6 +539,11 @@ export class InputRouter {
         target?.blur();
         this.callbacks.onAction('start_primary');
       }
+      return;
+    }
+
+    // Do not hijack Enter/Space when keyboard user explicitly focuses a UI button
+    if (target && target.tagName === 'BUTTON' && (e.code === 'Enter' || e.code === 'Space')) {
       return;
     }
 
@@ -343,33 +562,56 @@ export class InputRouter {
   }
 
   private processKeyDown(code: string, repeat: boolean, _isDom: boolean): boolean {
+    if (this.callbacks.isDialogOpen?.()) {
+      return false;
+    }
+
+    const kb = this.keyBindings;
+
     if (this.callbacks.isMenuState() && (code === 'Enter' || code === 'Space')) {
       this.callbacks.onAction('start_primary');
       return true;
     }
 
-    if (this.callbacks.isOpeningState?.() && !repeat && (code === 'Space' || code === 'Enter')) {
-      this.callbacks.onAction('skip_opening');
-      return true;
-    }
-
-    if (this.callbacks.isCinematicState?.() && !repeat && (code === 'Space' || code === 'Enter')) {
-      this.callbacks.onAction('skip_cinematic');
-      return true;
-    }
-
-    if (code === 'KeyM' && !repeat) {
+    if (code === kb.mute && !repeat) {
       this.callbacks.onAction('toggle_mute');
       return true;
     }
 
-    if ((code === 'KeyP' || code === 'Escape') && !repeat) {
+    if ((code === kb.pause || code === 'Escape' || code === 'KeyP') && !repeat) {
       const perms = this.callbacks.getPermissions();
       if (perms.allowPauseOverlay || this.callbacks.isPaused()) {
+        this.clearHeld();
+        this.releasePointerLock();
         this.callbacks.onAction('toggle_pause');
         return true;
       }
       return false;
+    }
+
+    if (this.callbacks.isPaused()) {
+      return false;
+    }
+
+    // Opening, story cinematics, and ending/epilogue/credits skip cleanly WITHOUT leaking keys to driving
+    if (
+      this.callbacks.isOpeningState?.() &&
+      !repeat &&
+      (code === kb.skipCinematic || code === 'Space' || code === 'Enter')
+    ) {
+      this.clearHeld();
+      this.callbacks.onAction('skip_opening');
+      return true;
+    }
+
+    if (
+      (this.callbacks.isCinematicState?.() || this.callbacks.isEndingState?.()) &&
+      !repeat &&
+      (code === kb.skipCinematic || code === 'Space' || code === 'Enter')
+    ) {
+      this.clearHeld();
+      this.callbacks.onAction('skip_cinematic');
+      return true;
     }
 
     const perms = this.callbacks.getPermissions();
@@ -378,11 +620,11 @@ export class InputRouter {
     }
 
     if (!repeat && perms.walkingInputAllowed) {
-      if (code === 'KeyE') {
+      if (code === kb.interact) {
         this.callbacks.onAction('interact');
         return true;
       }
-      if (code === 'Tab' || code === 'KeyI') {
+      if (code === 'Tab' || code === kb.inventory) {
         this.callbacks.onAction('toggle_inventory');
         return true;
       }
@@ -397,27 +639,27 @@ export class InputRouter {
     }
 
     if (!repeat && perms.cabinControlsAllowed) {
-      if (code === 'KeyF') {
+      if (code === kb.headlights) {
         this.callbacks.onAction('toggle_headlights');
         return true;
       }
-      if (code === 'KeyB') {
+      if (code === kb.highBeams) {
         this.callbacks.onAction('toggle_high_beams');
         return true;
       }
-      if (code === 'KeyH') {
+      if (code === kb.heater) {
         this.callbacks.onAction('toggle_heater');
         return true;
       }
-      if (code === 'KeyR') {
+      if (code === kb.radio) {
         this.callbacks.onAction('toggle_radio');
         return true;
       }
-      if (code === 'KeyL') {
+      if (code === kb.doorsLocked) {
         this.callbacks.onAction('toggle_doors');
         return true;
       }
-      if (code === 'KeyX') {
+      if (code === kb.wipers) {
         this.callbacks.onAction('toggle_wipers');
         return true;
       }
@@ -433,11 +675,11 @@ export class InputRouter {
         this.callbacks.onAction('toggle_ignition');
         return true;
       }
-      if (code === 'KeyE' || code === 'ShiftLeft') {
+      if (code === kb.shiftUp || code === 'KeyE') {
         this.callbacks.onAction('shift_up');
         return true;
       }
-      if (code === 'KeyQ' || code === 'ControlLeft') {
+      if (code === kb.shiftDown || code === 'KeyQ') {
         this.callbacks.onAction('shift_down');
         return true;
       }

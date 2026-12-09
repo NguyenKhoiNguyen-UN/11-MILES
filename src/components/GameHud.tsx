@@ -1,12 +1,29 @@
 import React from 'react';
+import type { AudioSubtitleCue } from '../audio/audioTypes';
 import type { HudSnapshot } from '../game/types';
 import type { VehicleInteractionHitboxMeta } from '../vehicle/vehicleAssetAdapter';
+
+import {
+  formatRouteSegmentLabel,
+  getUiCopy,
+  type AppLanguage,
+  type SubtitleSize,
+} from '../core/localization';
+import type { PointerLockStatus } from '../core/inputRouter';
 
 interface GameHudProps {
   hud: HudSnapshot;
   muted: boolean;
+  language?: AppLanguage;
   hoveredCockpitControl?: VehicleInteractionHitboxMeta | null;
   noticeToast?: string | null;
+  audioSubtitle?: AudioSubtitleCue | null;
+  subtitlesEnabled?: boolean;
+  subtitleSize?: SubtitleSize;
+  highContrastPrompts?: boolean;
+  showRouteProgressText?: boolean;
+  mileIndex?: number;
+  pointerLockStatus?: PointerLockStatus;
   vehicleGear?: number;
   tripMiles?: number;
   fuelL?: number;
@@ -46,8 +63,16 @@ function formatTapeClock(elapsedSec: number): string {
 export const GameHud: React.FC<GameHudProps> = ({
   hud,
   muted,
+  language = 'vi',
   hoveredCockpitControl = null,
   noticeToast = null,
+  audioSubtitle = null,
+  subtitlesEnabled = true,
+  subtitleSize = 'medium',
+  highContrastPrompts = false,
+  showRouteProgressText = false,
+  mileIndex = 1,
+  pointerLockStatus = 'unlocked',
   vehicleGear = 1,
   tripMiles = 0,
   fuelL = 60,
@@ -62,8 +87,15 @@ export const GameHud: React.FC<GameHudProps> = ({
   onPause,
   onRestart,
 }) => {
+  const copy = getUiCopy(language);
   const tempCold = hud.cabinTempC <= 4;
   const tempWarm = hud.cabinTempC >= 26;
+  const subtitleTextCls =
+    subtitleSize === 'large'
+      ? 'text-sm md:text-base'
+      : subtitleSize === 'small'
+        ? 'text-[11px]'
+        : 'text-xs md:text-[13px]';
 
   return (
     <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-4 md:p-6">
@@ -93,7 +125,23 @@ export const GameHud: React.FC<GameHudProps> = ({
             <span>OCT 2013</span>
             <span className="text-[#787368]">·</span>
             <span>TRIP {tripMiles.toFixed(1)} MI</span>
+            {showRouteProgressText && (
+              <>
+                <span className="text-[#787368]">·</span>
+                <span
+                  data-testid="optional-route-progress"
+                  className="text-[#e7c580] font-semibold"
+                >
+                  {formatRouteSegmentLabel(mileIndex, language)}
+                </span>
+              </>
+            )}
           </div>
+          {pointerLockStatus === 'fallback_drag' && !cinematicActive && (
+            <div className="mt-1 font-mono-hud text-[10px] text-[#a7a295]">
+              {copy.hud.pointerLockFallbackHint}
+            </div>
+          )}
         </div>
 
         {/* Top-Right Compact Utility Icon Buttons */}
@@ -186,10 +234,35 @@ export const GameHud: React.FC<GameHudProps> = ({
         )}
       </div>
 
+      {/* RESTRAINED AUDIO CUE SUBTITLE (Accessible fallback when muted or subtitles enabled) */}
+      {audioSubtitle && (muted || subtitlesEnabled) && !cinematicActive && (
+        <div className="flex justify-center mb-2 px-4">
+          <div
+            data-testid="audio-subtitle-cue"
+            className={`max-w-xl px-4 py-1.5 text-center font-mono-hud ${subtitleTextCls} ${
+              highContrastPrompts
+                ? 'bg-black border-2 border-amber-300 text-white'
+                : 'bg-[#07090c]/88 border border-[#e5e2d9]/22 text-[#e8e2d5]'
+            }`}
+          >
+            <div>{language === 'en' ? audioSubtitle.en : audioSubtitle.vi}</div>
+            <div className="text-[11px] text-[#a7a295] mt-0.5">
+              {language === 'en' ? audioSubtitle.vi : audioSubtitle.en}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* DIEGETIC 3D COCKPIT RAYCAST HOVER LABEL */}
       {hoveredCockpitControl && !cinematicActive && (
         <div className="flex justify-center mb-2">
-          <div className="px-3 py-1 bg-[#090b0e]/92 border border-[#e0a84b]/60 font-mono-hud text-xs text-[#f6e8c3] tracking-wide">
+          <div
+            className={`px-3 py-1 font-mono-hud text-xs tracking-wide ${
+              highContrastPrompts
+                ? 'bg-black border-2 border-amber-300 text-white font-bold'
+                : 'bg-[#090b0e]/92 border border-[#e0a84b]/60 text-[#f6e8c3]'
+            }`}
+          >
             CLICK · {hoveredCockpitControl.labelVi}
             {hoveredCockpitControl.hotkey ? ` [${hoveredCockpitControl.hotkey}]` : ''}
           </div>

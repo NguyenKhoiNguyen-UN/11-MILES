@@ -1,4 +1,4 @@
-export type AssetKind = 'gltf' | 'texture' | 'audio' | 'procedural';
+export type AssetKind = 'gltf' | 'texture' | 'audio' | 'video' | 'procedural';
 
 export interface AssetManifestEntry {
   id: string;
@@ -7,15 +7,15 @@ export interface AssetManifestEntry {
   available: boolean;
   licenseStatus: 'procedural_internal' | 'pending_owner_supply' | 'verified_license';
   preserveOriginalGeometry?: boolean;
+  sha256?: string;
   fallbackStrategy: string;
   notes: string;
 }
 
 /**
- * Authoritative asset manifest for Phase 01+.
- * Explicitly records that no external GLB/audio files are present in the workspace yet.
- * When the owner supplies the high-detail Volvo 240 master asset (139,737 tris), it mounts at
- * /assets/models/volvo_240_master.glb without decimation or texture downscaling.
+ * Authoritative asset manifest for Phase 09+.
+ * Volvo240.glb is shared across ALL scenes featuring Daniel Miller's vehicle via SharedVolvoAssetCache
+ * (Menu, Opening, House/Garage, Preparation, Station, Departure, 11-Mile Journey, Final Stretch, Epilogue).
  */
 export const ASSET_MANIFEST: readonly AssetManifestEntry[] = [
   {
@@ -25,10 +25,23 @@ export const ASSET_MANIFEST: readonly AssetManifestEntry[] = [
     available: true,
     licenseStatus: 'verified_license',
     preserveOriginalGeometry: true,
+    sha256: '20fbd9fd11260a981c26b6dd409dcf407e88a630e31a55b22948debaa60caa22',
     fallbackStrategy:
-      'Temporary procedural 1980s sedan in VehicleAssetAdapter when GLB is absent or load fails',
+      'Explicit error/retry gate in Story Mode; temporary fallback strictly for missing-asset unit tests',
     notes:
-      'Supplied high-detail Volvo 240 GLB (352,462 active tris in Scene/Chassis, 11 packed textures, 4 archived legacy nodes excluded from rendering). Preserved without decimation or texture downscaling.',
+      'Supplied high-detail Volvo 240 GLB (21,130,228 bytes; 352,462 active tris in Scene/Chassis, 11 packed textures, 4 archived legacy nodes excluded). Shared via single cache across ALL Daniel Miller scenes; external rights/license attribution must be documented before commercial release.',
+  },
+  {
+    id: 'flux_intro_video',
+    kind: 'video',
+    path: '/assets/flux-intro.mp4',
+    available: true,
+    licenseStatus: 'verified_license',
+    sha256: 'fde5b8bca622377ab2f57be6bd8e01955a6e0b83cec776c7c3e3c84fe636867b',
+    fallbackStrategy:
+      'Non-blocking fail-open startup in FluxIntroOverlay if playback is blocked or file is absent',
+    notes:
+      'Supplied Flux Studio startup branding intro video (445,202 bytes). Single player in FluxIntroOverlay.tsx; plays once on startup and never replays on restart or return to menu.',
   },
   {
     id: 'volvo_240_master',

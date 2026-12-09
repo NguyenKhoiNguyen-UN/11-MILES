@@ -44,6 +44,7 @@ export class AdaptiveResolutionController {
   private sampleHead = 0;
   private cooldownRemainingS = 0;
   private scaleChanges = 0;
+  private gameplayActive = true;
 
   constructor(options?: AdaptiveResolutionOptions) {
     this.minScale = Math.max(0.5, Math.min(1.0, options?.minScale ?? 0.65));
@@ -55,8 +56,16 @@ export class AdaptiveResolutionController {
       : this.manualScale;
     this.targetFrameMs = Math.max(8, options?.targetFrameMs ?? 20.0); // ~50 FPS comfort ceiling
     this.stepSize = Math.max(0.02, Math.min(0.15, options?.stepSize ?? 0.05));
-    this.cooldownS = Math.max(0.25, options?.cooldownS ?? 1.5);
+    this.cooldownS = Math.max(0.25, options?.cooldownS ?? 2.0);
     this.windowSize = Math.max(12, options?.windowSize ?? 45);
+  }
+
+  public setGameplayActive(active: boolean): void {
+    this.gameplayActive = active;
+  }
+
+  public isGameplayActive(): boolean {
+    return this.gameplayActive;
   }
 
   private clampScale(scale: number): number {
@@ -117,6 +126,11 @@ export class AdaptiveResolutionController {
 
     if (!this.enabled) {
       this.currentScale = this.manualScale;
+      return false;
+    }
+
+    // Do not thrash resolution scale on static menu/results screens
+    if (!this.gameplayActive) {
       return false;
     }
 

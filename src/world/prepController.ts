@@ -259,12 +259,13 @@ export function computePrepCamera(
     return { position: _camPos, lookAt: _camLook, fov: 56 };
   }
 
-  // First-person driver cabin camera inside moss-green sedan (driver sits at local +0.36, 1.24, -0.05 facing +Z)
-  const localX = 0.36;
-  const localZ = -0.06;
+  // First-person driver cabin camera aligned with authoritative Volvo240.glb driverEyeLocal (+0.37, 1.135, -0.045)
+  const localX = 0.37;
+  const localY = 1.135;
+  const localZ = -0.045;
   const worldX = v.x + cosY * localX + sinY * localZ;
   const worldZ = v.z - sinY * localX + cosY * localZ;
-  _camPos.set(worldX, 1.24, worldZ);
+  _camPos.set(worldX, localY, worldZ);
 
   // Gentle head look inside cabin (clamped) or steady forward gaze during fictional transition
   const lookYawOffset = transitionProgress > 0 ? 0 : Math.max(-0.55, Math.min(0.55, ctrl.yaw * 0.35));
@@ -272,10 +273,10 @@ export function computePrepCamera(
   const lookPitch = transitionProgress > 0 ? -0.02 : Math.max(-0.25, Math.min(0.28, ctrl.pitch * 0.45));
   _camLook.set(
     worldX + Math.sin(effYaw) * 8,
-    1.22 + Math.sin(lookPitch) * 4,
+    localY - 0.03 + Math.sin(lookPitch) * 4,
     worldZ + Math.cos(effYaw) * 8,
   );
-  return { position: _camPos, lookAt: _camLook, fov: 66 + transitionProgress * 4 };
+  return { position: _camPos, lookAt: _camLook, fov: 64 + transitionProgress * 4 };
 }
 
 /**

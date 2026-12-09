@@ -97,7 +97,25 @@ export const STATE_PERMISSIONS: Record<GameStateId, StatePermissions> = {
     drivingInputAllowed: false,
     walkingInputAllowed: false,
     cabinControlsAllowed: false,
-    allowPauseOverlay: false,
+    allowPauseOverlay: true,
+    cameraMode: 'cinematic',
+    audioChannel: 'ending',
+  },
+  EPILOGUE: {
+    simulationActive: true,
+    drivingInputAllowed: false,
+    walkingInputAllowed: false,
+    cabinControlsAllowed: false,
+    allowPauseOverlay: true,
+    cameraMode: 'cinematic',
+    audioChannel: 'ending',
+  },
+  CREDITS: {
+    simulationActive: true,
+    drivingInputAllowed: false,
+    walkingInputAllowed: false,
+    cabinControlsAllowed: false,
+    allowPauseOverlay: true,
     cameraMode: 'cinematic',
     audioChannel: 'ending',
   },
@@ -122,11 +140,18 @@ export const STATE_PERMISSIONS: Record<GameStateId, StatePermissions> = {
 };
 
 /**
- * Validated transition table matching Master GDD loop + Phase 01 preview bypass (MENU -> JOURNEY).
+ * Validated transition table matching Master GDD loop + Phase 08 Ending/Epilogue/Credits flow.
  */
 export const ALLOWED_TRANSITIONS: Record<GameStateId, readonly GameStateId[]> = {
   BOOT: ['MENU', 'OPENING', 'PREPARATION_HOME', 'PREPARATION_STATION', 'JOURNEY'],
-  MENU: ['OPENING', 'PREPARATION_HOME', 'PREPARATION_STATION', 'JOURNEY'],
+  MENU: [
+    'OPENING',
+    'PREPARATION_HOME',
+    'PREPARATION_STATION',
+    'JOURNEY',
+    'FINAL_STRETCH',
+    'CREDITS',
+  ],
   OPENING: ['PREPARATION_HOME', 'DEPARTURE', 'JOURNEY', 'MENU'],
   PREPARATION_HOME: ['PREPARATION_STATION', 'DEPARTURE', 'MENU'],
   PREPARATION_STATION: ['PREPARATION_HOME', 'DEPARTURE', 'MENU'],
@@ -135,9 +160,11 @@ export const ALLOWED_TRANSITIONS: Record<GameStateId, readonly GameStateId[]> = 
   JOURNEY: ['STORY_CINEMATIC', 'FINAL_STRETCH', 'ENDING', 'RESULTS', 'FAILED', 'MENU', 'JOURNEY'],
   STORY_CINEMATIC: ['JOURNEY', 'FINAL_STRETCH', 'ENDING', 'FAILED', 'MENU'],
   FINAL_STRETCH: ['STORY_CINEMATIC', 'ENDING', 'RESULTS', 'FAILED', 'MENU'],
-  ENDING: ['RESULTS', 'MENU'],
-  RESULTS: ['MENU', 'JOURNEY', 'OPENING'],
-  FAILED: ['MENU', 'JOURNEY', 'DEPARTURE'],
+  ENDING: ['EPILOGUE', 'CREDITS', 'RESULTS', 'MENU'],
+  EPILOGUE: ['CREDITS', 'RESULTS', 'MENU'],
+  CREDITS: ['RESULTS', 'MENU'],
+  RESULTS: ['MENU', 'JOURNEY', 'OPENING', 'CREDITS'],
+  FAILED: ['MENU', 'JOURNEY', 'OPENING', 'DEPARTURE'],
 };
 
 type StateHook = (from: GameStateId, to: GameStateId) => void;

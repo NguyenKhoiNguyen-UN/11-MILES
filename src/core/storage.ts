@@ -1,9 +1,16 @@
+import {
+  DEFAULT_AUDIO_MIX_SETTINGS,
+  clampVolume,
+  normalizeAudioOutputMode,
+} from '../audio/audioTypes';
 import { SAVE_SCHEMA_VERSION, SETTINGS_STORAGE_KEY } from './constants';
 import {
+  DEFAULT_BOOT_QUALITY_PRESET,
   DEFAULT_VHS_EFFECT_CONFIG,
-  normalizeGraphicsQuality,
   type VhsEffectConfig,
 } from '../rendering/graphicsPresets';
+import { DEFAULT_KEY_BINDINGS, sanitizeKeyBindings } from './keybindings';
+import { normalizeAppLanguage, normalizeSubtitleSize } from './localization';
 import type { AccessibilitySettings, PersistedUserPrefs } from './schemas';
 
 export const DEFAULT_ACCESSIBILITY_SETTINGS: AccessibilitySettings = {
@@ -17,11 +24,28 @@ export const DEFAULT_ACCESSIBILITY_SETTINGS: AccessibilitySettings = {
   subtitlesEnabled: true,
   skipVisionLossSequences: false,
   reducedEffects: false,
-  masterVolume: 0.42,
+  masterVolume: DEFAULT_AUDIO_MIX_SETTINGS.masterVolume,
+  musicVolume: DEFAULT_AUDIO_MIX_SETTINGS.musicVolume,
+  environmentVolume: DEFAULT_AUDIO_MIX_SETTINGS.environmentVolume,
+  vehicleVolume: DEFAULT_AUDIO_MIX_SETTINGS.vehicleVolume,
+  radioVolume: DEFAULT_AUDIO_MIX_SETTINGS.radioVolume,
+  uiVolume: DEFAULT_AUDIO_MIX_SETTINGS.uiVolume,
+  reducedAudioIntensity: DEFAULT_AUDIO_MIX_SETTINGS.reducedAudioIntensity,
+  audioOutputMode: DEFAULT_AUDIO_MIX_SETTINGS.outputMode,
   muted: false,
-  graphicsQuality: 'high',
-  adaptiveResolution: true,
+  graphicsQuality: DEFAULT_BOOT_QUALITY_PRESET,
+  adaptiveResolution: false,
   manualRenderScale: 1.0,
+  language: 'vi',
+  subtitleSize: 'medium',
+  reducedMotion: false,
+  disableFlashing: false,
+  brightnessGamma: 1.0,
+  highContrastPrompts: false,
+  showRouteProgressText: false,
+  mouseSensitivity: 1.0,
+  invertLookY: false,
+  keyBindings: { ...DEFAULT_KEY_BINDINGS },
 };
 
 function sanitizeVhsConfig(raw: unknown): VhsEffectConfig {
@@ -55,6 +79,7 @@ export function createDefaultPrefs(): PersistedUserPrefs {
     settings: {
       ...DEFAULT_ACCESSIBILITY_SETTINGS,
       vhsConfig: { ...DEFAULT_VHS_EFFECT_CONFIG },
+      keyBindings: { ...DEFAULT_KEY_BINDINGS },
     },
   };
 }
@@ -118,23 +143,73 @@ export function loadUserPrefs(): PersistedUserPrefs {
           typeof parsed.settings.reducedEffects === 'boolean'
             ? parsed.settings.reducedEffects
             : fallback.settings.reducedEffects,
-        masterVolume:
-          typeof parsed.settings.masterVolume === 'number'
-            ? Math.max(0, Math.min(1, parsed.settings.masterVolume))
-            : fallback.settings.masterVolume,
+        masterVolume: clampVolume(parsed.settings.masterVolume, fallback.settings.masterVolume),
+        musicVolume: clampVolume(
+          parsed.settings.musicVolume,
+          DEFAULT_AUDIO_MIX_SETTINGS.musicVolume,
+        ),
+        environmentVolume: clampVolume(
+          parsed.settings.environmentVolume,
+          DEFAULT_AUDIO_MIX_SETTINGS.environmentVolume,
+        ),
+        vehicleVolume: clampVolume(
+          parsed.settings.vehicleVolume,
+          DEFAULT_AUDIO_MIX_SETTINGS.vehicleVolume,
+        ),
+        radioVolume: clampVolume(
+          parsed.settings.radioVolume,
+          DEFAULT_AUDIO_MIX_SETTINGS.radioVolume,
+        ),
+        uiVolume: clampVolume(parsed.settings.uiVolume, DEFAULT_AUDIO_MIX_SETTINGS.uiVolume),
+        reducedAudioIntensity:
+          typeof parsed.settings.reducedAudioIntensity === 'boolean'
+            ? parsed.settings.reducedAudioIntensity
+            : DEFAULT_AUDIO_MIX_SETTINGS.reducedAudioIntensity,
+        audioOutputMode: normalizeAudioOutputMode(parsed.settings.audioOutputMode),
         muted:
           typeof parsed.settings.muted === 'boolean'
             ? parsed.settings.muted
             : fallback.settings.muted,
-        graphicsQuality: normalizeGraphicsQuality(parsed.settings.graphicsQuality),
-        adaptiveResolution:
-          typeof parsed.settings.adaptiveResolution === 'boolean'
-            ? parsed.settings.adaptiveResolution
-            : fallback.settings.adaptiveResolution,
+        // Flux Runtime Engine Contract §2: Every new application boot starts at Medium with dynamic render resolution OFF.
+        graphicsQuality: DEFAULT_BOOT_QUALITY_PRESET,
+        adaptiveResolution: false,
         manualRenderScale:
           typeof parsed.settings.manualRenderScale === 'number'
             ? Math.max(0.65, Math.min(1.0, parsed.settings.manualRenderScale))
             : fallback.settings.manualRenderScale,
+        language: normalizeAppLanguage(parsed.settings.language),
+        subtitleSize: normalizeSubtitleSize(parsed.settings.subtitleSize),
+        reducedMotion:
+          typeof parsed.settings.reducedMotion === 'boolean'
+            ? parsed.settings.reducedMotion
+            : fallback.settings.reducedMotion,
+        disableFlashing:
+          typeof parsed.settings.disableFlashing === 'boolean'
+            ? parsed.settings.disableFlashing
+            : fallback.settings.disableFlashing,
+        brightnessGamma:
+          typeof parsed.settings.brightnessGamma === 'number' &&
+          Number.isFinite(parsed.settings.brightnessGamma)
+            ? Math.max(0.75, Math.min(1.35, parsed.settings.brightnessGamma))
+            : fallback.settings.brightnessGamma,
+        highContrastPrompts:
+          typeof parsed.settings.highContrastPrompts === 'boolean'
+            ? parsed.settings.highContrastPrompts
+            : fallback.settings.highContrastPrompts,
+        showRouteProgressText:
+          typeof parsed.settings.showRouteProgressText === 'boolean'
+            ? parsed.settings.showRouteProgressText
+            : false,
+        mouseSensitivity:
+          typeof parsed.settings.mouseSensitivity === 'number' &&
+          Number.isFinite(parsed.settings.mouseSensitivity)
+            ? Math.max(0.3, Math.min(2.2, parsed.settings.mouseSensitivity))
+            : fallback.settings.mouseSensitivity,
+        invertLookY:
+          typeof parsed.settings.invertLookY === 'boolean'
+            ? parsed.settings.invertLookY
+            : false,
+        keyBindings: sanitizeKeyBindings(parsed.settings.keyBindings),
       },
     };
   } catch {
@@ -151,6 +226,9 @@ export function saveUserPrefs(prefs: PersistedUserPrefs): void {
       settings: {
         ...prefs.settings,
         vhsConfig: sanitizeVhsConfig(prefs.settings.vhsConfig),
+        keyBindings: sanitizeKeyBindings(prefs.settings.keyBindings),
+        language: normalizeAppLanguage(prefs.settings.language),
+        subtitleSize: normalizeSubtitleSize(prefs.settings.subtitleSize),
       },
     };
     window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(payload));

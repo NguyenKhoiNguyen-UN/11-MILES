@@ -114,7 +114,8 @@ test('Phase 06 §20: Three Graphics Presets (low/medium/high) scale draw distanc
   assert.equal(low.id, 'low');
   assert.equal(med.id, 'medium');
   assert.equal(high.id, 'high');
-  assert.equal(Object.keys(GRAPHICS_PRESET_SPECS).length, 3);
+  // Phase 10.2.2-A2 Contract §3: Six fixed presets (very_low, low, medium, high, ultra, ultimate)
+  assert.equal(Object.keys(GRAPHICS_PRESET_SPECS).length, 6);
 
   assert.ok(low.foliageDensityMult < med.foliageDensityMult && med.foliageDensityMult < high.foliageDensityMult);
   assert.ok(low.chunkLoadAhead <= med.chunkLoadAhead && med.chunkLoadAhead <= high.chunkLoadAhead);
@@ -132,7 +133,10 @@ test('Phase 06 §20: Three Graphics Presets (low/medium/high) scale draw distanc
   assert.equal(normalizeGraphicsQuality('low'), 'low');
   assert.equal(normalizeGraphicsQuality('medium'), 'medium');
   assert.equal(normalizeGraphicsQuality('high'), 'high');
-  assert.equal(normalizeGraphicsQuality('ultra'), 'high');
+  assert.equal(normalizeGraphicsQuality('ultra'), 'ultra');
+  assert.equal(normalizeGraphicsQuality('ultimate'), 'ultimate');
+  assert.equal(normalizeGraphicsQuality('very_low'), 'very_low');
+  assert.equal(normalizeGraphicsQuality('unknown_preset'), 'medium');
 });
 
 test('Phase 06 §18: Modular VHS uniforms guarantee zero-overhead OFF bypass, independent toggles & Reduced Effects bounds', () => {
