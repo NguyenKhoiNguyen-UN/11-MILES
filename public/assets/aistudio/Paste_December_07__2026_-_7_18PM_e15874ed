@@ -1,0 +1,1434 @@
+# 11 MILES — WEB EDITION
+## PHASE 10.1: EXHAUSTIVE ASSET AUDIT & ACQUISITION PLANNING
+### FLUX STUDIO
+
+You are the lead technical artist, environment artist, asset pipeline engineer, sound designer, audio engineer, and technical game architect responsible for the existing 11 MILES Web Edition project.
+
+The project has completed Phases 01–09, including the mandatory exterior mirror repair and unified Volvo 240 integration.
+
+You are now authorized to execute Phase 10.1 ONLY.
+
+This phase is an exhaustive, read-only investigation of the existing game's asset requirements.
+
+The objective is to produce a highly detailed acquisition specification that allows the project owner to manually source high-quality external models, textures, music, and sound recordings.
+
+---
+
+# 0. STRICT EXECUTION BOUNDARY
+
+During Phase 10.1:
+
+YOU MUST:
+
+- Inspect the existing source code.
+- Inspect every relevant scene.
+- Inspect the current asset directory.
+- Inspect the asset manifest.
+- Inspect procedural asset constructors.
+- Inspect material and texture definitions.
+- Inspect the existing audio architecture.
+- Identify missing, temporary, low-quality, and procedural assets.
+- Produce detailed technical acquisition requirements.
+- Create documentation and machine-readable asset inventories.
+
+YOU MUST NOT:
+
+- Modify existing application source code.
+- Modify gameplay.
+- Modify rendering behavior.
+- Download external assets.
+- Replace existing models.
+- Replace textures.
+- Replace audio.
+- Generate replacement assets.
+- Modify the protected Volvo GLB.
+- Redesign the UI.
+- Begin asset integration.
+- Begin Phase 10.2.
+
+Only documentation and audit inventory files may be created during this phase.
+
+The project owner will manually select and approve assets before integration.
+
+---
+
+# 1. BASELINE AND PROTECTED ASSETS
+
+Expected Phase 09 baseline:
+
+- Automated tests: 101/101 passed.
+- TypeScript: zero errors.
+- Production build: successful.
+- Single WebGLRenderer.
+- Single main simulation/render loop.
+- Single 60 Hz FixedStepRunner.
+- Single AudioContext.
+- Nine audio buses.
+- Maximum 24 simultaneous audio voices.
+- Three implemented vehicle mirrors.
+- Shared Volvo asset cache.
+- Complete Story Mode.
+- Validated checkpoints.
+- Bilingual interface.
+
+Protected vehicle:
+
+`public/assets/model/Volvo240.glb`
+
+Expected file size:
+
+21,130,228 bytes.
+
+Expected SHA-256:
+
+`20fbd9fd11260a981c26b6dd409dcf407e88a630e31a55b22948debaa60caa22`
+
+Protected branding video:
+
+`public/assets/flux-intro.mp4`
+
+Expected file size:
+
+445,202 bytes.
+
+Expected SHA-256:
+
+`fde5b8bca622377ab2f57be6bd8e01955a6e0b83cec776c7c3e3c84fe636867b`
+
+Neither protected file may be modified.
+
+The existing Volvo 240 is the authoritative vehicle model for Daniel Miller.
+
+Do not recommend replacing or decimating it.
+
+Audit additional material improvements separately without modifying the original binary.
+
+---
+
+# 2. COMPLETE SOURCE CODE INVESTIGATION
+
+Inspect all relevant source files and directories.
+
+Include, but do not limit the investigation to:
+
+- AssetManager.
+- Asset manifest.
+- VehicleAssetAdapter.
+- sharedVolvoAssetCache.
+- PrepScene3D.
+- PrepController.
+- Scene3D.
+- ChunkStreamer.
+- Procedural road generation.
+- Terrain generation.
+- Vegetation generation.
+- Environment construction.
+- Material factories.
+- Procedural texture generators.
+- Opening cinematic.
+- StoryDirector.
+- EndingDirector.
+- Epilogue scenes.
+- HorrorAudioEngine.
+- VehicleAcousticsController.
+- RadioAudioController.
+- EnvironmentAndStoryAudioController.
+- SpatialEmitterSystem.
+- AudioVoicePool.
+- Existing UI audio.
+- Existing cinematic audio.
+
+Search for:
+
+- Primitive geometries.
+- Procedurally generated models.
+- Placeholder objects.
+- Canvas-generated textures.
+- Generated noise textures.
+- Simplified materials.
+- Hardcoded colors used instead of material textures.
+- Synthesized audio.
+- Placeholder sound effects.
+- Incomplete interactions.
+- Repeated decorative geometry.
+- Missing environmental detail.
+
+For every identified asset requirement, record the actual source file, function, class, constructor, component, or material definition responsible for it.
+
+Do not invent source filenames or functions.
+
+If a requirement is a proposed artistic improvement rather than an existing placeholder replacement, label it clearly as a NEW OPTIONAL ASSET.
+
+---
+
+# 3. AUDIT EVERY GAME LOCATION
+
+Perform a scene-by-scene inventory.
+
+## A. Main Menu
+
+Audit all visible environmental objects, background geometry, road elements, vegetation, lighting, weather, and any vehicle representation.
+
+Do not redesign menu interface elements.
+
+## B. Opening Cinematic
+
+Audit every actual shot and identify all visible assets.
+
+Include foreground, midground, background, animated objects, environmental details, and audio requirements.
+
+## C. Daniel Miller's House
+
+Audit every implemented room and visible exterior area.
+
+Potential categories to investigate:
+
+- House structure.
+- Roof.
+- Exterior siding.
+- Interior walls.
+- Ceiling.
+- Flooring.
+- Windows.
+- Doors.
+- Door handles.
+- Furniture.
+- Beds.
+- Sofas.
+- Tables.
+- Chairs.
+- Cabinets.
+- Shelves.
+- Television.
+- Computer.
+- Keyboard.
+- Mouse.
+- Telephone.
+- Electrical outlets.
+- Light switches.
+- Lamps.
+- Kitchen appliances.
+- Papers.
+- Letters.
+- Bills.
+- Clocks.
+- Personal belongings.
+- Decorative objects.
+- Keys.
+- Wallet.
+- Flashlight.
+- Batteries.
+- Water bottles.
+- Jackets.
+- Family photographs.
+
+Distinguish existing objects from suggested additional details.
+
+## D. Garage
+
+Audit:
+
+- Garage structure.
+- Garage door.
+- Concrete floor.
+- Workbench.
+- Tools.
+- Shelves.
+- Toolboxes.
+- Storage containers.
+- Oil containers.
+- Lighting fixtures.
+- Electrical equipment.
+- Vehicle interaction objects.
+- Garage-specific sound effects.
+
+## E. Neighborhood and Departure Area
+
+Audit:
+
+- Residential buildings.
+- Driveways.
+- Sidewalks.
+- Road surfaces.
+- Utility poles.
+- Streetlights.
+- Fences.
+- Roadside vegetation.
+- Traffic signs.
+- Background vehicles.
+- Environmental props.
+
+## F. Pinecrest Fuel & Mart
+
+Audit:
+
+- Fuel station building.
+- Fuel canopy.
+- Fuel dispensers.
+- Fuel hoses.
+- Fuel nozzles.
+- Price displays.
+- Station signs.
+- Parking surfaces.
+- Store entrance.
+- Windows.
+- Interior shelves, if implemented.
+- Shop equipment.
+- Counter.
+- Cash register.
+- Character requirements.
+- Refueling interactions.
+- Lighting.
+- Environmental audio.
+
+Keep the station fictional and consistent with October 2013.
+
+## G. The Eleven-Mile Route
+
+Audit every canonical mile individually.
+
+Mile 1 through Mile 11 must each receive a separate asset requirement section.
+
+Identify:
+
+- Shared environmental assets.
+- Mile-specific environmental assets.
+- Terrain types.
+- Road surfaces.
+- Vegetation.
+- Fences.
+- Roadside details.
+- Atmospheric requirements.
+- Wildlife representations.
+- Fictional story entities.
+- Reflections.
+- Weather-related details.
+- Soundscapes.
+- Story-specific audio events.
+
+Do not assume every mile requires completely independent models.
+
+Identify reusable assets and variations.
+
+## H. Mile 5 — Moonlit Lake
+
+Perform a dedicated audit of:
+
+- Lake surface.
+- Shoreline.
+- Rocks.
+- Water vegetation.
+- Reflections.
+- Terrain transitions.
+- Trees near water.
+- Water materials.
+- Ripples and surface detail.
+- Environmental ambience.
+- Wind and water sounds.
+
+Preserve its established calm narrative contrast.
+
+## I. Final Stretch
+
+Audit the exact 1,000-meter Final Stretch.
+
+Include the final clearing, barricade, terrain, roadside objects, lighting, vegetation, and audio transition requirements.
+
+Do not classify the Final Stretch as Mile 12.
+
+## J. Ending and Epilogue
+
+Inspect all six implemented epilogue shots.
+
+Identify the exact assets required for:
+
+- Volvo arrival.
+- Daniel's house.
+- Morning environment.
+- Employment callback letter.
+- Table.
+- Keys.
+- Environmental details.
+- Cinematic lighting.
+- Foley.
+- Musical motif.
+
+Preserve the existing fixed Daniel Miller narrative.
+
+---
+
+# 4. ENVIRONMENT AND VEGETATION REQUIREMENTS
+
+Create a complete vegetation inventory.
+
+Evaluate whether the project requires:
+
+- Mature pine trees.
+- Young pine trees.
+- Spruce or fir trees.
+- Deciduous trees.
+- Dead trees.
+- Broken trunks.
+- Fallen logs.
+- Tree stumps.
+- Bushes.
+- Ferns.
+- Grass clumps.
+- Dry grass.
+- Ground vegetation.
+- Fallen leaves.
+- Twigs.
+- Branches.
+- Rocks.
+- Gravel.
+- Moss.
+- Forest litter.
+
+Determine the actual required species and variants based on the current environment design.
+
+The forest must remain consistent with a rural North American setting.
+
+For every vegetation asset, specify:
+
+- Required number of variants.
+- Approximate physical height and width.
+- Trunk and foliage material requirements.
+- Texture resolution.
+- Alpha cutout requirements.
+- Wind-animation compatibility.
+- Recommended near-distance triangle budget.
+- Recommended medium-distance triangle budget.
+- Recommended far-distance representation.
+- Instancing compatibility.
+- LOD requirements.
+- Shadow participation.
+- Collision requirements.
+- Maximum estimated visible instance count.
+- Existing procedural replacement location.
+
+Do not request unnecessarily expensive assets for decorative distant foliage.
+
+The project must remain suitable for Intel HD Graphics 620-class hardware.
+
+---
+
+# 5. ROAD, TERRAIN AND INFRASTRUCTURE
+
+Audit all road and infrastructure assets.
+
+Include relevant:
+
+- Dry asphalt.
+- Wet asphalt.
+- Damaged asphalt.
+- Gravel.
+- Dirt.
+- Mud.
+- Road-edge transitions.
+- Road markings.
+- Potholes.
+- Cracks.
+- Roadside drainage.
+- Timber fences.
+- Metal fences.
+- Fence posts.
+- Road signs.
+- Utility poles.
+- Roadside reflectors.
+- Barricades.
+- Bridges or culverts, if actually required.
+- Surface debris.
+
+Prefer reusable seamless materials and modular meshes where appropriate.
+
+For repeated infrastructure, specify modular segment lengths and connection requirements.
+
+Identify where a texture-only replacement is more appropriate than a complete geometry replacement.
+
+Do not replace the deterministic road generator with a fixed imported map.
+
+Preserve the exact route length:
+
+18,702.784 meters.
+
+---
+
+# 6. COMPLETE PBR MATERIAL AUDIT
+
+Inventory all existing scene materials.
+
+Identify which materials require realistic texture sets.
+
+For each material, specify:
+
+- Material ID.
+- Existing source reference.
+- Surface type.
+- Required appearance.
+- Physical scale in meters.
+- Tiling requirements.
+- Base Color / Albedo.
+- Normal.
+- Roughness.
+- Metallic, where appropriate.
+- Ambient Occlusion, where appropriate.
+- Height or displacement, only where justified.
+- Opacity or alpha mask, where appropriate.
+- Emissive, where appropriate.
+- Recommended texture resolution.
+- Recommended runtime compression.
+- Color-space requirements.
+- Estimated texture-memory cost.
+- Reuse opportunities.
+
+Consider materials such as:
+
+- Asphalt.
+- Concrete.
+- Brick.
+- Timber.
+- Painted wood.
+- Weathered wood.
+- Metal.
+- Rusted metal.
+- Glass.
+- Rubber.
+- Leather.
+- Fabric.
+- Plastic.
+- Soil.
+- Gravel.
+- Mud.
+- Grass.
+- Bark.
+- Leaves.
+- Moss.
+- Painted walls.
+- Wallpaper.
+- Ceramic tiles.
+- Paper.
+
+Do not require all PBR maps for every surface.
+
+Avoid redundant metallic maps for ordinary nonmetallic materials.
+
+Distinguish source-quality textures from runtime-quality textures.
+
+Preserve the original protected Volvo textures.
+
+---
+
+# 7. CHARACTER, RIGGING AND ANIMATION AUDIT
+
+Identify every human or fictional creature representation actually required by the existing game.
+
+For each character, determine:
+
+- Narrative role.
+- Existing scene references.
+- Visible camera distance.
+- Required body detail.
+- Clothing.
+- October 2013 period compatibility.
+- Rig requirements.
+- Skeleton compatibility.
+- Animation requirements.
+- Facial animation requirements, if necessary.
+- Hand interaction requirements.
+- Foot contact requirements.
+- Triangle budget.
+- Material count.
+- Texture requirements.
+
+Evaluate whether Daniel requires a complete visible body, first-person hands, or both.
+
+Audit animation requirements including:
+
+- Walking.
+- Standing.
+- Sitting.
+- Entering the vehicle.
+- Exiting the vehicle.
+- Opening doors.
+- Closing doors.
+- Handling keys.
+- Refueling.
+- Holding and placing relevant objects.
+
+Identify opportunities to reuse animation clips.
+
+Do not request unnecessary full-body characters for shots in which they are never visible.
+
+Do not implement graphic violent content.
+
+---
+
+# 8. VOLVO 240 SUPPLEMENTARY ASSET AUDIT
+
+Preserve the authoritative Volvo240.glb.
+
+Audit existing runtime material assignments and supplementary details.
+
+Identify possible improvements to:
+
+- Exterior paint.
+- Clear coat.
+- Glass.
+- Dashboard plastic.
+- Interior vinyl.
+- Leather or fabric.
+- Rubber seals.
+- Tires.
+- Instrument glass.
+- Dashboard illumination.
+- Headlights.
+- Taillights.
+- Mirror glass.
+- Surface wear.
+- Dust.
+- Rain droplets.
+- Windshield condensation.
+- Frost effects.
+
+Separate:
+
+A. Existing GLB materials that must remain protected.
+
+B. Optional supplementary runtime textures or shaders.
+
+C. Existing functional systems that must not be replaced.
+
+The three live mirrors must remain functional.
+
+Do not recommend static reflection textures as replacements for the actual mirrors.
+
+Do not request a replacement Volvo model unless the owner explicitly changes the protected-asset policy.
+
+---
+
+# 9. EXHAUSTIVE AUDIO INVENTORY
+
+Inspect the current procedural sound generators and event bindings.
+
+Map every synthesized sound category to its potential recorded-audio replacement.
+
+For each sound, specify:
+
+- Unique audio asset ID.
+- Sound description.
+- Current procedural source.
+- Source file and function.
+- Triggering gameplay event.
+- Audio bus.
+- Spatial placement.
+- Mono or stereo.
+- One-shot, loop, or continuous parameter-driven playback.
+- Recommended duration.
+- Minimum number of variations.
+- Seamless-loop requirements.
+- RPM, speed, load, or other parameter metadata.
+- Recording perspective.
+- Recommended source format.
+- Recommended runtime format.
+- Priority.
+- Estimated runtime size.
+- Suitable English search keywords.
+
+Do not request audio that has no actual gameplay or artistic purpose.
+
+---
+
+# 10. VOLVO ENGINE AND MECHANICAL AUDIO
+
+Prioritize authentic recordings of a Volvo 240, preferably with a compatible B230-series inline-four engine and manual transmission.
+
+The existing vehicle simulation must remain authoritative.
+
+Identify requirements for:
+
+- Ignition key insertion.
+- Ignition switch rotation.
+- Electrical ignition.
+- Starter motor.
+- Successful engine startup.
+- Cold startup.
+- Warm startup.
+- Engine shutdown.
+- Interior idle.
+- Exterior idle.
+- Low RPM.
+- Medium RPM.
+- High RPM.
+- Acceleration under load.
+- Free revving.
+- Deceleration.
+- Engine overrun.
+- Engine vibration.
+- Transmission noise.
+- Gear changes.
+- Clutch operation.
+- Handbrake.
+- Pedal Foley.
+- Mechanical rattles.
+- Suspension compression.
+- Suspension rebound.
+- Chassis movement.
+- Electrical cutout.
+
+For engine loops, provide required RPM reference points and recording perspectives.
+
+Prefer recordings that can be blended dynamically using the existing RPM and load parameters.
+
+Do not assume that one generic engine recording can satisfy the complete vehicle sound system.
+
+Identify which existing synthesized layers should remain as supplementary components.
+
+---
+
+# 11. TIRES, BRAKES AND ROAD SURFACE AUDIO
+
+Audit:
+
+- Rolling on dry asphalt.
+- Rolling on wet asphalt.
+- Rolling on gravel.
+- Rolling on dirt.
+- Rolling through shallow water.
+- Low-speed tire scrub.
+- Cornering tire scrub.
+- Tire squeal.
+- Braking.
+- Brake squeak.
+- ABS-like mechanical feedback, only if consistent with the existing vehicle specification.
+- Gravel displacement.
+- Puddle splashes.
+- Road impacts.
+- Rough-road vibration.
+
+Specify speed-dependent blending requirements.
+
+Distinguish actual friction sounds from engine sounds.
+
+Do not require duplicated recordings when a clean loop can be parameterized.
+
+---
+
+# 12. VEHICLE CABIN AND INTERACTION FOLEY
+
+Identify all relevant sound requirements for:
+
+- Exterior door opening.
+- Exterior door closing.
+- Interior door opening.
+- Interior door closing.
+- Door latch.
+- Door lock.
+- Door unlock.
+- Door handle.
+- Entering the vehicle.
+- Exiting the vehicle.
+- Clothing movement.
+- Seat compression.
+- Seat movement.
+- Seatbelt extension.
+- Seatbelt buckle.
+- Dashboard buttons.
+- Rotary knobs.
+- Radio power.
+- Radio tuning.
+- Cassette insertion.
+- Cassette ejection.
+- Cassette mechanism.
+- Turn-signal relay.
+- Headlight switch.
+- Wiper controls.
+- Windshield wiper movement.
+- Wiper rubber friction.
+- Window movement.
+- Heater fan.
+- Ventilation airflow.
+- Glovebox.
+- Trunk opening.
+- Trunk closing.
+- Fuel cap.
+
+Record the actual interaction bindings associated with these sounds.
+
+Separate interior and exterior perspectives where necessary.
+
+---
+
+# 13. WEATHER AND NIGHTTIME ENVIRONMENT AUDIO
+
+Audit:
+
+- Light rain.
+- Moderate rain.
+- Heavy rain.
+- Rain on asphalt.
+- Rain on soil.
+- Rain on leaves.
+- Rain on the vehicle roof.
+- Rain on windshield glass.
+- Rain heard from inside a closed cabin.
+- Rain heard through open windows.
+- Windshield wipers in rain.
+- Water dripping.
+- Distant thunder, only where appropriate.
+- Gentle wind.
+- Stronger wind.
+- Wind through trees.
+- Branch movement.
+- Rustling leaves.
+- Forest ambience at night.
+- Crickets.
+- Night insects.
+- Owls.
+- Distant wildlife.
+- Lake water.
+- Shoreline movement.
+
+Use layered soundscapes rather than a single identical forest loop for all locations.
+
+Specify which recordings should be spatial emitters and which should be non-positional ambient beds.
+
+Provide clean loop duration and variation requirements.
+
+---
+
+# 14. FOOTSTEPS AND CHARACTER FOLEY
+
+Inspect all existing walking and preparation interactions.
+
+Identify required footsteps for:
+
+- Indoor wood.
+- Concrete.
+- Tile.
+- Asphalt.
+- Gravel.
+- Dirt.
+- Grass.
+- Wet surfaces.
+- Dry leaves.
+- Garage flooring.
+
+For each relevant surface, recommend multiple natural variations.
+
+Identify additional Foley for:
+
+- Clothing.
+- Turning.
+- Standing.
+- Sitting.
+- Object pickup.
+- Object placement.
+- Keys.
+- Paper.
+- Wallet.
+- Flashlight.
+- Bottles.
+- Doors.
+- Handles.
+- Furniture interactions.
+
+Identify missing event bindings separately.
+
+Do not implement new bindings during the audit.
+
+---
+
+# 15. HOUSE, GARAGE AND FUEL STATION AUDIO
+
+Audit all currently implemented preparation locations.
+
+Potential sound categories:
+
+- Refrigerator hum.
+- Indoor room tone.
+- Clock ticking.
+- Electrical switches.
+- Door creaks.
+- Computer equipment.
+- Garage ambience.
+- Garage door operation.
+- Tool movement.
+- Fuel dispenser operation.
+- Fuel nozzle handling.
+- Fuel hose movement.
+- Fuel cap handling.
+- Payment interaction.
+- Store door.
+- Cash register.
+- Distant traffic.
+- Fluorescent lighting hum.
+- Exterior station ambience.
+
+Only classify sounds as mandatory when supported by actual game interactions or scenes.
+
+Label additional atmosphere-enhancing assets as optional.
+
+---
+
+# 16. RADIO MUSIC ACQUISITION REQUIREMENTS
+
+The radio should have an authentic vintage musical identity.
+
+All music must be suitable for a fictional game set in October 2013.
+
+The intended radio library may include:
+
+- Vintage jazz.
+- Early recorded music.
+- Gramophone-era recordings.
+- Classic country.
+- Old sentimental music.
+- Soft rock.
+- Instrumental music.
+- Original radio station jingles.
+- Cassette music.
+
+Determine the actual supported radio stations from RadioAudioController.
+
+Do not invent existing station IDs or frequencies.
+
+Propose a station-by-station acquisition plan using the existing architecture.
+
+For each music track requirement, specify:
+
+- Station ID.
+- Intended musical genre.
+- Intended historical period.
+- Desired atmosphere.
+- Target duration.
+- Required playback format.
+- Looping or playlist behavior.
+- Licensing requirements.
+- Suggested search keywords.
+
+The music should initially sound ordinary, nostalgic, and believable.
+
+Supernatural distortion should be applied dynamically by the existing radio-processing architecture.
+
+Do not require separate pre-distorted horror versions of every song.
+
+Preserve clean original audio files.
+
+---
+
+# 17. OWNER-REQUESTED VIETNAMESE MUSIC
+
+The project owner is considering the Vietnamese song:
+
+“Đừng bỏ em một mình”.
+
+Include it as a requested candidate asset.
+
+Do not download, reproduce lyrics, copy the composition, or generate an imitation of an existing protected recording.
+
+Record separate rights requirements for:
+
+- Musical composition.
+- Lyrics.
+- Specific sound recording.
+- Synchronization with the game.
+- Editing and distortion.
+- Public web distribution.
+- Commercial use, if applicable.
+
+Its status must remain:
+
+OWNER REQUESTED — RIGHTS NOT VERIFIED.
+
+Do not classify it as public domain merely because it is an older recording.
+
+If permission cannot be obtained, recommend an original or appropriately licensed Vietnamese vintage-style song that serves a similar artistic purpose without copying the protected work.
+
+---
+
+# 18. OCTOBER 2013 RADIO NEWS BROADCAST
+
+The owner wants a long English-language radio news program appropriate for October 2013.
+
+Target duration:
+
+Approximately 10–15 minutes.
+
+Possible acquisition approaches:
+
+A. An authentic historical radio broadcast with verified reuse rights.
+
+B. An original fictional Pinecrest County radio broadcast using appropriately licensed narration.
+
+Requirements:
+
+- American English.
+- Authentic local AM radio presentation.
+- Period-appropriate vocabulary.
+- No anachronistic technology or events.
+- Natural radio presenters.
+- Ordinary local news.
+- Weather.
+- Community announcements.
+- Traffic information.
+- Fictional local advertisements where appropriate.
+- Clean speech recordings.
+- No copyrighted background music without permission.
+
+The underlying recording should be clean.
+
+Radio filtering, interference, pitch changes, signal degradation, and spatialization will be handled by the game.
+
+Identify the necessary asset IDs, duration, storage budget, streaming approach, and radio integration points.
+
+Do not generate or download the broadcast during Phase 10.1.
+
+---
+
+# 19. PSYCHOLOGICAL HORROR AND CINEMATIC AUDIO
+
+Audit all eleven story milestones and the ending.
+
+Identify requirements for:
+
+- Subtle atmospheric drones.
+- Unusual environmental resonances.
+- Distant ambiguous sounds.
+- Story-specific acoustic anomalies.
+- Electrical interference.
+- Radio static.
+- Cassette wow and flutter source elements.
+- Reverberant environmental tails.
+- Cinematic transitions.
+- Opening ambience.
+- Ending ambience.
+- Daniel Miller's established musical motif.
+
+Preserve the existing pacing and reduced-intensity settings.
+
+Do not use excessive loudness or abrupt volume spikes as the primary design method.
+
+Do not bypass master volume or mute.
+
+Prefer reusable clean source recordings combined with procedural effects.
+
+---
+
+# 20. ASSET PRIORITY CLASSIFICATION
+
+Assign every asset a unique priority.
+
+P0 — Critical:
+
+Required to eliminate major placeholders, maintain essential scene consistency, or resolve a release-blocking asset issue.
+
+P1 — High:
+
+Major improvement to visual fidelity, interaction realism, or audio authenticity.
+
+P2 — Medium:
+
+Supporting environmental detail and secondary quality improvements.
+
+P3 — Optional:
+
+Additional decorative details and polish.
+
+Also classify each asset's purpose:
+
+- REPLACE_EXISTING.
+- IMPROVE_EXISTING.
+- NEW_OPTIONAL.
+- PROTECTED.
+- ALREADY_SUITABLE.
+- RIGHTS_REVIEW_REQUIRED.
+
+Avoid requesting replacements for assets that are already suitable.
+
+---
+
+# 21. TECHNICAL ACQUISITION SPECIFICATION
+
+Every model requirement must include:
+
+- Unique asset ID.
+- Human-readable asset name.
+- Priority.
+- Scene references.
+- Current source implementation.
+- Required quantity.
+- Number of variants.
+- Physical dimensions.
+- GLB/glTF compatibility.
+- Coordinate orientation requirements.
+- Pivot requirements.
+- Near-distance triangle budget.
+- LOD requirements.
+- Material count budget.
+- Texture requirements.
+- Rigging requirements.
+- Animation requirements.
+- Collision requirements.
+- Instancing compatibility.
+- Recommended source quality.
+- Recommended runtime quality.
+- Intended destination directory.
+- English search keywords.
+- Licensing requirements.
+- Acceptance criteria.
+
+Every texture requirement must include its required PBR maps and physical tiling scale.
+
+Every audio requirement must include its recording perspective, duration, channel configuration, trigger behavior, bus, and loop requirements.
+
+Do not use generic descriptions such as:
+
+“Find realistic trees.”
+
+Instead, provide technically actionable acquisition specifications.
+
+---
+
+# 22. FILE FORMAT AND IMPORT REQUIREMENTS
+
+Preferred 3D format:
+
+GLB / glTF 2.0.
+
+Preserve editable source files when available.
+
+Preferred texture source formats:
+
+PNG, TIFF, or other suitable lossless formats.
+
+Recommended runtime formats may include appropriately compressed textures where supported by the existing pipeline.
+
+Preferred audio master format:
+
+WAV, PCM, preferably 48 kHz when available.
+
+Recommended runtime formats:
+
+Ogg Vorbis, Opus, AAC, or other browser-compatible compressed formats selected according to the actual supported browser matrix.
+
+Do not prescribe a single runtime format without considering compatibility.
+
+Define requirements for:
+
+- Scale.
+- Coordinate systems.
+- Naming.
+- Texture color spaces.
+- Normal-map conventions.
+- Animation clips.
+- Embedded versus external resources.
+- Import validation.
+- License documentation.
+
+Do not implement converters during this phase.
+
+---
+
+# 23. ASSET PERFORMANCE BUDGET
+
+The primary reference laptop remains:
+
+- Intel Core i3-7020U.
+- Intel HD Graphics 620.
+- 8 GB RAM.
+- 1366 × 768 display.
+
+The established Volvo GLB remains protected.
+
+Estimate realistic budgets for newly acquired assets.
+
+Distinguish:
+
+- Total stored source-library size.
+- Production download size.
+- Initial startup download size.
+- Active scene geometry.
+- Visible triangle count.
+- Draw calls.
+- Texture memory.
+- Decoded audio memory.
+- Streamed audio size.
+- Cached asset size.
+
+Provide separate recommendations for:
+
+- Low.
+- Medium.
+- High.
+
+Do not calculate scene triangle budgets merely by adding every asset in the library.
+
+Account for visibility, instancing, streaming, scene boundaries, and LOD.
+
+Long radio recordings should not all be decoded into memory simultaneously.
+
+Identify which assets can be streamed or loaded on demand.
+
+All proposed budgets must be labeled as estimates until measured.
+
+Do not claim actual FPS improvements.
+
+---
+
+# 24. REUSE AND DEDUPLICATION PLAN
+
+Identify shared assets across locations.
+
+Examples:
+
+- Doors reused between house scenes.
+- Furniture variants reused where appropriate.
+- Shared road materials.
+- Shared vegetation textures.
+- Shared fence segments.
+- Shared environmental audio loops.
+- Shared footstep libraries.
+
+Avoid requiring separate downloads for identical objects.
+
+Create a dependency map connecting:
+
+- Asset IDs.
+- Scenes.
+- Materials.
+- Audio events.
+- Runtime systems.
+
+Clearly distinguish unique source assets from runtime instances.
+
+---
+
+# 25. ACQUISITION SOURCE AND LICENSE POLICY
+
+Recommend appropriate asset source categories and search platforms.
+
+Examples may include:
+
+- Poly Haven.
+- ambientCG.
+- Freesound.
+- Sonniss.
+- OpenGameArt.
+- Sketchfab.
+- Other legitimate asset marketplaces.
+- Original owner-created recordings.
+- Original generated assets with verified usage rights.
+
+Do not claim that every asset on a platform has the same license.
+
+Every selected asset must be reviewed individually.
+
+Preferred licensing:
+
+- CC0.
+- Public domain where legally applicable.
+- CC BY with complete attribution.
+- Other licenses explicitly permitting game use, modification, and intended distribution.
+
+Flag or reject assets with incompatible restrictions.
+
+Pay particular attention to:
+
+- Noncommercial restrictions.
+- NoDerivatives restrictions.
+- Editorial-use-only licenses.
+- Redistribution limitations.
+- Attribution requirements.
+- Music synchronization rights.
+- Sound recording rights.
+- AI-generated asset usage terms.
+
+The project owner intends to consider public game distribution.
+
+Do not assume that free download means free commercial use.
+
+Do not invent asset licenses or verified download links.
+
+---
+
+# 26. REQUIRED DIRECTORY PLAN
+
+Propose a clean asset organization compatible with the current application.
+
+Suggested structure, subject to actual project architecture:
+
+public/assets/
+  model/
+    Volvo240.glb
+    environment/
+    vegetation/
+    buildings/
+    interiors/
+    props/
+    characters/
+  textures/
+    road/
+    terrain/
+    vegetation/
+    buildings/
+    interiors/
+    vehicle/
+  audio/
+    vehicle/
+    tires/
+    cabin/
+    weather/
+    forest/
+    footsteps/
+    preparation/
+    radio/
+    cinematic/
+    story/
+    ui/
+  licenses/
+  flux-intro.mp4
+
+Do not move existing files during Phase 10.1.
+
+Specify the recommended destination for every future asset.
+
+Preserve subpath-safe GitHub Pages asset resolution.
+
+---
+
+# 27. REQUIRED DOCUMENTATION DELIVERABLES
+
+Create the following files under an appropriate documentation directory:
+
+1. PHASE_10_1_MASTER_ASSET_AUDIT.md
+
+Complete source-backed asset inventory.
+
+2. PHASE_10_1_MODEL_REQUIREMENTS.csv
+
+Machine-readable model acquisition requirements.
+
+3. PHASE_10_1_TEXTURE_REQUIREMENTS.csv
+
+Machine-readable material and texture requirements.
+
+4. PHASE_10_1_AUDIO_REQUIREMENTS.csv
+
+Machine-readable sound, music, Foley, and radio requirements.
+
+5. PHASE_10_1_ASSET_MANIFEST_DRAFT.json
+
+Structured asset IDs, dependencies, source references, priorities, and technical requirements.
+
+6. PHASE_10_1_ACQUISITION_ORDER.md
+
+Recommended acquisition sequence, grouped by priority and shared dependencies.
+
+7. PHASE_10_1_PERFORMANCE_BUDGET.md
+
+Estimated asset, download, GPU, texture, and audio-memory budgets.
+
+8. PHASE_10_1_LICENSE_CHECKLIST.md
+
+Per-asset licensing and attribution verification requirements.
+
+9. PHASE_10_1_SCENE_COVERAGE.md
+
+Scene-by-scene asset coverage showing existing assets, replacement requirements, and optional additions.
+
+10. PHASE_10_1_OWNER_REVIEW.md
+
+Concise owner-facing review document containing the most important decisions and acquisition requirements.
+
+These documents must contain actual detailed data, not empty templates.
+
+Do not modify application source files to create these deliverables.
+
+---
+
+# 28. REQUIRED COMPLETENESS CHECK
+
+Before finishing the audit:
+
+- Reconcile the inventory against the actual source tree.
+- Reconcile against all implemented scenes.
+- Reconcile against the existing asset manifest.
+- Reconcile against every current audio bus.
+- Reconcile against procedural texture generators.
+- Check for duplicate asset IDs.
+- Check for duplicate acquisition requirements.
+- Check for missing source references.
+- Check for unsupported assumptions.
+- Separate mandatory and optional assets.
+- Confirm both protected assets remain unchanged.
+- Confirm no application source modifications occurred.
+
+Do not invent asset counts.
+
+Calculate actual totals from the completed inventories.
+
+---
+
+# 29. FINAL AUDIT REPORT
+
+Return a structured report containing:
+
+A. Source files and systems inspected.
+
+B. Existing asset inventory.
+
+C. Number of unique model requirements.
+
+D. Number of unique texture/material requirements.
+
+E. Number of unique audio requirements.
+
+F. Number of required variations.
+
+G. Priority distribution.
+
+H. Scene coverage.
+
+I. Protected assets.
+
+J. Estimated source-library and runtime asset budgets.
+
+K. Recommended acquisition batches.
+
+L. Licensing risks.
+
+M. Technical integration blockers.
+
+N. Unresolved questions requiring owner decisions.
+
+O. Created documentation files.
+
+P. Confirmation that no application code or protected assets were modified.
+
+Every numerical total must be derived from the actual inventory.
+
+Do not claim that any external asset was acquired, approved, integrated, or tested.
+
+---
+
+# 30. STOP CONDITION
+
+Complete the exhaustive asset audit and documentation.
+
+Stop immediately after delivering Phase 10.1.
+
+Do not begin Phase 10.2.
+
+Do not download assets.
+
+Do not implement visual replacements.
+
+Do not implement audio replacements.
+
+Do not modify gameplay.
+
+Do not begin Phase 11.
+
+The owner must review and approve the acquisition inventory before any subsequent phase.
+
+BEGIN PHASE 10.1 READ-ONLY ASSET AUDIT NOW.

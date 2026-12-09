@@ -1,0 +1,806 @@
+# BEGIN PHASE 10.2.2-A5 — FLUX ADVANCED RENDERING OPTIMIZATION
+
+Project: 11 MILES — Web Edition
+Studio: Flux Studio
+Engine: Flux Runtime Engine v1.0
+
+Continue the existing production project. Do not create a replacement engine.
+
+Phase 10.2.2-A4 has received conditional owner acceptance for progression to A5 based on its completion report, architecture documents, recovery policy, and acceptance matrix.
+
+## 0. CURRENT BASELINE
+
+- 138/138 automated tests reported passing.
+- 28/42 techniques implemented and unit/integration verified according to existing reports.
+- FRE-40 remains PARTIAL / BLOCKED because the Khronos encoder executable is unavailable.
+- All unexecuted real-browser and physical target-hardware tests remain NOT RUN.
+- The authoritative specification package contains 59 checksummed files.
+- Protected production assets remain byte-identical.
+- External master assets have not been integrated.
+
+The target low-end hardware remains Intel Core i3-7020U, Intel HD Graphics 620, and 8 GB system RAM.
+
+Do not invent benchmark results for this hardware.
+
+## 1. AUTHORITATIVE SPECIFICATIONS
+
+Read the existing specification package at:
+
+docs/Flux_Runtime_Engine_Spec_v1/
+
+Required documents:
+
+- 00_ENGINE_CONTRACT.md
+- 01_TECHNIQUE_INDEX.md
+- 02_FINAL_ACCEPTANCE_GATE.md
+- phases/PHASE_10_2_2_A5_IMPLEMENTATION_PROMPT.md
+
+Read all 11 mandatory A5 technique specifications:
+
+- FRE-09 — Frustum Culling
+- FRE-10 — Occlusion Culling
+- FRE-11 — Spatial Hashing
+- FRE-12 — Bounding Volume Hierarchy
+- FRE-13 — GPU Instancing
+- FRE-14 — Static Batching
+- FRE-15 — Hierarchical LOD
+- FRE-16 — Shader Prewarming
+- FRE-17 — Material Sorting
+- FRE-18 — Shadow Caster Culling
+- FRE-23 — Incremental GPU Upload
+
+Also inspect:
+
+- docs/flux_runtime/01_FRE_A2_REPORT.md
+- docs/flux_runtime/02_FRE_A3_REPORT.md
+- docs/flux_runtime/03_FRE_A4_REPORT.md
+- docs/flux_runtime/WORLD_STREAMING_ARCHITECTURE.md
+- docs/flux_runtime/TRANSACTION_AND_RECOVERY_POLICY.md
+- docs/flux_runtime/ASSET_COMPILER_USER_GUIDE.md
+- docs/flux_runtime/ACCEPTANCE_MATRIX.csv
+
+Inspect actual existing production source files before implementing.
+
+The original specification package must remain byte-identical.
+
+## 2. PRIMARY OBJECTIVE
+
+Implement production-connected rendering optimization systems that improve rendering efficiency while preserving the exact user-selected graphics policy.
+
+Optimize:
+
+- CPU frame preparation.
+- Renderable visibility determination.
+- Spatial queries.
+- Draw-call submission.
+- Material state changes.
+- Geometry reuse.
+- Shader compilation stalls.
+- GPU resource upload scheduling.
+- Temporary and resident resource memory.
+- World streaming and rendering integration.
+
+Do not equate reducing visual quality with improving rendering efficiency.
+
+Do not implement placeholder algorithms or disconnected demonstration modules.
+
+## 3. ARCHITECTURAL INTEGRATION
+
+Preserve and extend existing:
+
+- ElevenMilesScene.
+- EngineFacade.
+- ChunkStreamer.
+- WorldPartitionIndex.
+- LevelStreamingController.
+- PredictivePrefetcher.
+- AssetManager.
+- AssetRegistry.
+- ResourceLifecycleManager.
+- AssetMemoryBudgetManager.
+- TextureStreamer.
+- LodManager.
+- SceneTransactionManager.
+- FAMF.
+- Existing graphics preset definitions.
+
+Retain a single production renderer.
+
+Do not create duplicate resource ownership systems, duplicate world indexes without justified purpose, or a second rendering engine.
+
+Separate rendering visibility from simulation and collision activation.
+
+Rendering optimization must never modify driving physics, collision geometry, story progression, audio triggers, or route topology.
+
+Use backend-independent mathematical and policy modules where practical to facilitate future native C++ implementation.
+
+Do not implement the C++ edition in this phase.
+
+## 4. FRE-09 — FRUSTUM CULLING
+
+Implement conservative per-camera frustum culling.
+
+Required functionality:
+
+- Extract and update camera frustum planes.
+- Support conservative sphere and AABB intersection tests.
+- Correctly transform local geometry bounds into world or render-space bounds.
+- Handle non-uniform scale, rotation, hierarchical transforms, and negative scale.
+- Reject invalid or non-finite bounds from unsafe optimization paths.
+- Keep unknown-bound objects visible until valid bounds are available.
+- Support grouped geometry, instanced meshes, and streamed chunks.
+- Maintain cached bounds and explicit invalidation rules.
+- Integrate with active scene rendering rather than merely calculating counters.
+
+Use independent visibility decisions for:
+
+- Main camera.
+- Volvo rear-view and exterior mirror cameras where present.
+- Shadow cameras.
+- Other existing render passes that require independent visibility.
+
+Never globally hide an object merely because it is outside the main camera frustum if another active render pass requires that object.
+
+Preserve camera correctness during origin rebasing.
+
+Verify objects intersecting a frustum boundary are not incorrectly removed.
+
+Report actual tested, visible, and rejected renderable counts per pass.
+
+## 5. FRE-10 — CONSERVATIVE OCCLUSION CULLING
+
+Implement an actual conservative occlusion system compatible with the existing WebGL2 rendering architecture.
+
+Inspect backend capabilities before selecting the implementation.
+
+Potential implementation paths include supported asynchronous occlusion queries or a genuinely conservative software visibility method.
+
+Do not claim hierarchical GPU occlusion or Hi-Z support without implementing and testing it.
+
+Required safeguards:
+
+- Unknown visibility defaults to visible.
+- Never block the main thread waiting for GPU query completion.
+- Never interpret an unavailable query as an occluded object.
+- Use bounded query budgets and pending-query limits.
+- Invalidate stale results after meaningful camera movement.
+- Invalidate results after scene changes, origin rebasing, or occluder changes.
+- Handle camera motion and direction changes without visible disappearance artifacts.
+- Avoid using transparent or alpha-masked foliage as fully opaque occluders unless coverage is proven conservative.
+- Avoid culling geometry intersecting the near plane using invalid bounds.
+- Prevent false occlusion of protected objects, required story visuals, and dynamic objects.
+- Maintain independent visibility state for different cameras and passes.
+- Provide a diagnostic control to disable occlusion optimization for A/B comparison.
+
+If correctness cannot be established, render the candidate conservatively.
+
+Do not use distance alone as evidence of occlusion.
+
+Do not classify low FPS as a reason to hide visible objects.
+
+## 6. FRE-11 — SPATIAL HASHING
+
+Implement or extend a deterministic spatial hash index connected to world partition and chunk lifecycle.
+
+Requirements:
+
+- Stable global cell coordinates.
+- Configurable spatial cell size justified by scene distribution.
+- Correct handling of negative coordinates.
+- Multi-cell insertion for large bounding volumes.
+- Duplicate-free query results.
+- Correct insertion, update, and removal.
+- Explicit handling of oversized objects spanning excessive cell counts.
+- Local range and AABB queries.
+- Generation-aware chunk registration.
+- No retained entries referencing disposed chunks.
+
+Use stable global coordinates for authoritative spatial membership.
+
+World-origin rebasing may change render-space coordinates but must not change global object identity or partition ownership.
+
+Use the spatial index for actual rendering candidate selection where appropriate.
+
+Do not unnecessarily query all world objects every frame.
+
+Record candidate counts, occupied cells, maximum occupancy, query time, and memory overhead.
+
+## 7. FRE-12 — BOUNDING VOLUME HIERARCHY
+
+Implement a real hierarchical bounding-volume acceleration structure.
+
+Support:
+
+- Deterministic construction.
+- Static chunk-local BVHs where appropriate.
+- Conservative node bounds.
+- Iterative or safely bounded traversal.
+- Frustum and AABB candidate queries.
+- Refit for supported transform changes.
+- Rebuild criteria when hierarchy quality becomes poor.
+- Dynamic insertion/removal strategy or separate dynamic-object path.
+- Generation-safe asynchronous construction where supported.
+- Explicit disposal and memory accounting.
+
+Reuse existing spatial and physics structures where appropriate, but do not change authoritative collision behavior.
+
+Use the existing bounded worker pool for expensive pure-data operations when supported.
+
+Never publish a partially constructed BVH to active rendering.
+
+Compare BVH query results against brute-force reference implementations across deterministic randomized fixtures.
+
+Do not count an unused BVH data structure as completed implementation.
+
+## 8. FRE-13 — GPU INSTANCING
+
+Implement actual production GPU instancing for compatible repeated objects.
+
+Use appropriate Three.js instanced rendering facilities.
+
+Group objects using compatibility keys covering:
+
+- Geometry identity.
+- Material identity and shader variant.
+- Texture and sampler requirements.
+- Render-pass participation.
+- Shadow flags.
+- Layer membership.
+- Required vertex attributes.
+- Selected preset and LOD representation.
+
+Preserve per-instance:
+
+- Transform.
+- Scale.
+- Rotation.
+- Required color attributes.
+- Stable placement identity.
+- Visibility and lifecycle ownership.
+
+Handle instance removal, compaction, update, and chunk retirement without stale references.
+
+Ensure bounding volumes remain valid as instances change.
+
+Account for instance-buffer memory and temporary rebuild memory.
+
+Use spatially bounded instance groups so that one enormous group does not defeat culling.
+
+Do not merge incompatible transparent, animated, skinned, or morph-target objects without a verified equivalent representation.
+
+Ultimate may use instancing only when original geometry, material semantics, texture quality, and visual behavior are preserved.
+
+Preserve individual gameplay interaction and collision identity even when visual instances are combined.
+
+Measure actual draw-call differences using equivalent scenes.
+
+## 9. FRE-14 — STATIC BATCHING
+
+Implement safe static geometry batching.
+
+Required compatibility checks:
+
+- Material and shader state.
+- Vertex attribute layout.
+- Index format.
+- Texture and lightmap compatibility.
+- Shadow participation.
+- Render layers.
+- Transparency and alpha-test behavior.
+- Transform immutability.
+- Map and chunk ownership.
+
+Preserve vertex attributes, normals, UVs, tangents, material assignments, winding order, and transform semantics.
+
+Correctly handle mirrored transforms and non-uniform scaling.
+
+Avoid merging objects across excessively large spatial regions.
+
+Use conservative batch bounds.
+
+Do not batch animated or independently changing objects unless equivalence is proven.
+
+Reserve memory before constructing merged buffers.
+
+Include old geometry, new geometry, temporary arrays, and staging resources in peak-memory calculations.
+
+Release temporary and superseded resources only when no active lease requires them.
+
+On cancellation, stale generation, or memory admission failure, dispose staged results safely.
+
+If batching would increase memory or destroy rendering correctness, retain the original selected-quality representation.
+
+Ultimate must never experience geometry decimation, lossy attribute conversion, or material simplification through batching.
+
+## 10. FRE-15 — HIERARCHICAL LOD
+
+Implement actual HLOD representation selection using compiler-generated or approved deterministic synthetic hierarchy fixtures.
+
+Integrate with:
+
+- AssetRegistry.
+- Existing LodManager.
+- WorldPartitionIndex.
+- LevelStreamingController.
+- SceneTransactionManager.
+- ResourceLifecycleManager.
+
+Required behavior:
+
+- Explicit representation hierarchy.
+- Stable parent-child relationships.
+- Preset-authorized distance and screen-space selection rules.
+- Deterministic hysteresis.
+- No simultaneous unintended parent-child duplicate rendering.
+- Required-resource readiness before representation activation.
+- Safe ownership and release during transitions.
+- Preset-change transaction compatibility.
+
+HLOD behavior must be determined by the fixed selected preset, not dynamically reduced because of FPS or memory pressure.
+
+Ultimate requirements:
+
+- No lower-detail HLOD substitute.
+- No impostor substitution.
+- No geometry distance LOD reduction.
+- Preserve original approved full-detail geometry.
+
+If a required HLOD representation is unavailable, do not silently substitute an unauthorized lower-quality asset.
+
+Do not integrate real external master assets during A5.
+
+Do not falsely claim the entire external world has been compiled into HLOD representations.
+
+## 11. FRE-16 — SHADER PREWARMING
+
+Implement bounded shader preparation connected to actual renderer initialization and scene transactions.
+
+Discover required shader variants for:
+
+- Existing environment materials.
+- Volvo interior and exterior materials.
+- Existing lights and shadow configurations.
+- Fog.
+- Alpha-masked vegetation.
+- Instancing.
+- Relevant mirror and auxiliary passes.
+- Selected graphics preset.
+
+Use supported renderer compilation facilities.
+
+Prefer asynchronous compilation where actually available.
+
+Do not claim asynchronous GPU completion when only CPU-side preparation occurred.
+
+Schedule work using existing cooperative scheduling, priority scheduling, and FAMF.
+
+Avoid simultaneously compiling every shader from every map and every preset.
+
+Warm only necessary variants for the current map and selected preset, plus explicitly admitted required imminent content.
+
+Track:
+
+- Requested shader variants.
+- Completed preparation.
+- Failed preparation.
+- Cache reuse.
+- Actual observed compilation duration.
+- Unexpected runtime shader compilation.
+
+Handle context generation changes and scene transaction cancellation.
+
+Keep loading progress truthful.
+
+Do not remove shader features from Ultimate to reduce compilation time.
+
+## 12. FRE-17 — MATERIAL SORTING
+
+Implement safe rendering state optimization.
+
+Separate relevant render categories:
+
+- Opaque.
+- Alpha-tested.
+- Transparent.
+- Existing special-order objects.
+
+Minimize unnecessary material, shader, texture, and compatible render-state changes while preserving visual correctness.
+
+Respect Three.js renderer ordering semantics.
+
+Preserve:
+
+- Transparent back-to-front requirements where applicable.
+- Existing explicit renderOrder constraints.
+- Blending and depth-write behavior.
+- Alpha test behavior.
+- Mirror-pass ordering.
+- Story-critical effects.
+
+Do not globally sort transparent objects by material if this changes compositing.
+
+Avoid per-frame rebuilding and sorting of unchanged static groups.
+
+Use dirty flags or cached ordering where appropriate.
+
+Record actual ordering behavior and measurable state-change proxies.
+
+Do not invent driver-level state transition measurements when only engine-side counters are available.
+
+## 13. FRE-18 — SHADOW CASTER CULLING
+
+Implement conservative shadow-pass visibility selection.
+
+Determine relevant shadow casters using:
+
+- Actual light and shadow-camera bounds.
+- Current receivers and scene bounds.
+- Directional-light projection.
+- Supported light types.
+- Existing graphics preset shadow policy.
+
+Do not use main-camera visibility as the sole shadow-caster criterion.
+
+Objects outside the main camera can still cast visible shadows into the camera view.
+
+Preserve those contributions.
+
+Account for moving vehicle geometry, vegetation, relevant dynamic objects, and origin rebasing.
+
+Do not remove legitimate shadow casters simply because the frame rate is low.
+
+Preserve the selected preset's shadow resolution, filtering, and quality policy.
+
+Ultimate optimization must not remove visible shadow detail or silently shorten valid shadow coverage.
+
+Measure shadow-pass candidates, accepted casters, rejected casters, and available timing data.
+
+## 14. FRE-23 — INCREMENTAL GPU UPLOAD
+
+Implement a production-connected resource upload scheduler.
+
+Integrate with:
+
+- AssetManager.
+- TextureStreamer.
+- SceneTransactionManager.
+- AssetMemoryBudgetManager.
+- Existing loading queue.
+- Cooperative scheduler.
+- FAMF.
+
+Represent upload jobs with:
+
+- Resource identity.
+- Map and transaction generation.
+- Required priority.
+- Estimated CPU bytes.
+- Estimated GPU bytes.
+- Estimated temporary bytes.
+- Cancellation state.
+- Completion state.
+
+Use bounded queues and configurable per-frame submission budgets.
+
+Prioritize resources required by the active scene or current transaction.
+
+Prevent speculative uploads from starving required resources.
+
+Defer upload submission when frame-time or memory conditions require it.
+
+Preserve eventual progress when safe capacity exists.
+
+Use genuine incremental buffer or texture upload only where supported by the actual backend and resource format.
+
+Where an upload is indivisible, treat it honestly as an indivisible operation.
+
+Do not assume cooperative JavaScript yielding can interrupt a synchronous driver call.
+
+Do not mark a resource GPU-ready merely because its JavaScript object exists or its network download completed.
+
+Define readiness according to actual renderer behavior and available verification.
+
+Reserve memory for decoded source data, destination GPU resources, staging buffers, and transient copies.
+
+Prevent duplicate upload jobs for identical shared resources.
+
+Reject stale generation completions.
+
+On cancellation or context loss, clean up or invalidate affected staged work using the existing lifecycle policy.
+
+Do not implement fake GPU upload counters or simulate completion without real backend integration.
+
+Never substitute a lower-resolution texture or lower-quality model to meet upload budgets.
+
+## 15. CROSS-SYSTEM CORRECTNESS
+
+Verify all rendering optimizations remain correct under:
+
+- World-origin rebasing.
+- Map transitions.
+- Chunk activation and retirement.
+- Rapid repeated graphics preset changes.
+- Transaction cancellation.
+- Transaction rollback.
+- Memory pressure.
+- Shared resource ownership.
+- Volvo mirror rendering.
+- Off-camera shadow casters.
+- Context generation invalidation.
+
+Check the A4 transaction implementation for stale rollback races.
+
+An older canceled transaction must not restore its own snapshot over a newer committed or actively staging transaction.
+
+Ensure actual map transitions and user-requested graphics transitions use the intended transaction policy.
+
+Verify that the TextureStreamer acquisition path participates in actual material readiness rather than only manifest registration and diagnostics.
+
+If a necessary A4 integration defect is discovered, make the smallest justified compatibility correction and document it explicitly.
+
+Do not rewrite A4 or begin unrelated phase work.
+
+## 16. FIXED QUALITY AND ULTIMATE FIDELITY
+
+Mandatory invariants:
+
+- Six fixed presets: very_low, low, medium, high, ultra, ultimate.
+- Fresh application boot always starts with Medium.
+- Hardware performance warnings remain advisory.
+- No FPS-based graphics quality controller.
+- No automatic preset changes.
+- No automatic render-resolution reduction.
+- No memory-pressure-based geometry decimation.
+- No memory-pressure-based texture downscaling.
+- No automatic material simplification.
+- No automatic removal of valid shadows.
+- Ultimate retains original approved asset fidelity.
+- FAMF adapts work pacing and concurrency, not quality.
+
+Visibility optimization may remove mathematically irrelevant rendering work only.
+
+Loading may slow down, wait, or report a recoverable blocked state when required resources cannot safely fit.
+
+Do not exceed conservative resource budgets to satisfy an impossible allocation.
+
+## 17. MEMORY ACCOUNTING AND OWNERSHIP
+
+All A5 systems must participate in existing lifecycle and memory accounting.
+
+Account for:
+
+- BVH nodes.
+- Spatial hash entries.
+- Cached bounds.
+- Instance matrices and attributes.
+- Merged geometry.
+- Temporary merge and transformation arrays.
+- Shader-related resources where measurable or estimable.
+- Upload staging buffers.
+- Occlusion-query objects.
+- Resident textures and geometry.
+
+Distinguish shared physical allocations from logical references.
+
+Prevent double counting and double disposal.
+
+Include old/new representation overlap in peak-memory admission.
+
+Release resources when chunks retire and transactions are canceled.
+
+Do not evict actively leased resources.
+
+Do not claim precise free browser VRAM.
+
+Expose estimated and measured values separately.
+
+## 18. PERFORMANCE DIAGNOSTICS
+
+Extend existing EngineDiagnostics and DebugDiagnostics without redesigning the UI.
+
+Expose clearly identified metrics for:
+
+- Main-pass draw calls.
+- Mirror-pass draw calls where observable.
+- Shadow-pass draw calls where observable.
+- Submitted triangles.
+- Visible renderables.
+- Frustum-culling candidates and rejections.
+- Occlusion candidates, pending queries, and confirmed rejections.
+- Spatial hash occupancy and query cost.
+- BVH traversal and node counts.
+- Instance groups and instance counts.
+- Static batch groups.
+- HLOD representation usage.
+- Shader preparation status.
+- Upload queue depth.
+- Upload submission duration.
+- CPU frame-time statistics.
+- GPU timing where supported.
+- Estimated CPU/GPU resource memory.
+- FAMF pacing state.
+- Transaction generation and resource ownership.
+
+Treat unavailable values as null or explicitly unavailable.
+
+Never present estimates as hardware measurements.
+
+## 19. AUTOMATED VERIFICATION
+
+Preserve and execute the complete 138-test baseline.
+
+Add meaningful A5 tests covering all 11 techniques.
+
+Required test categories:
+
+### Visibility correctness
+
+- Frustum boundary intersection.
+- Multiple camera and render-pass independence.
+- Mirror visibility behind the vehicle.
+- Off-camera objects casting visible shadows.
+- Invalid and unknown bounds.
+- Occlusion result invalidation.
+- Transparent and alpha-masked occluder safeguards.
+
+### Spatial correctness
+
+- Negative world coordinates.
+- Multi-cell objects.
+- Duplicate-free query results.
+- Randomized BVH versus brute-force comparison.
+- Refit and rebuild correctness.
+- Origin-rebase invariance.
+- Chunk retirement cleanup.
+
+### Rendering correctness
+
+- Actual instance grouping.
+- Instance removal and buffer updates.
+- Material incompatibility rejection.
+- Static batch transform and vertex attribute preservation.
+- Batch cancellation and temporary memory release.
+- Fixed-preset HLOD selection.
+- Ultimate HLOD exclusion.
+- Transparent ordering preservation.
+- Shader preparation cancellation and cache behavior.
+
+### Upload and resource correctness
+
+- Bounded upload scheduling.
+- Required-resource priority.
+- Indivisible upload handling.
+- Stale generation rejection.
+- Upload failure cleanup.
+- Shared resource deduplication.
+- Memory reservation conservation.
+- No premature readiness.
+- No automatic quality changes under simulated pressure.
+
+### Regression correctness
+
+- Existing route geometry.
+- Driving physics.
+- Story event order.
+- Audio behavior.
+- Protected asset integrity.
+- Fresh-boot Medium policy.
+- Ultimate fidelity.
+- Transaction rollback and rapid preset switching.
+
+Use deterministic fixtures and simulated budgets.
+
+Do not intentionally exhaust physical system RAM or GPU memory.
+
+Do not weaken existing tests to make A5 pass.
+
+Document every intentional test update and its specification basis.
+
+## 20. CONTROLLED PERFORMANCE COMPARISONS
+
+Create deterministic synthetic scenes suitable for optimization comparisons.
+
+Include:
+
+- Many repeated opaque vegetation-like meshes.
+- Alpha-masked foliage.
+- Mixed materials.
+- Static geometry.
+- Dynamic objects.
+- Dense occluders.
+- Objects visible only to mirror cameras.
+- Off-camera shadow casters.
+
+Where actual rendering execution is supported, compare optimization OFF versus ON using equivalent visual fidelity.
+
+Keep camera path, scene contents, preset, lighting, and resolution identical.
+
+Report actual observed:
+
+- Draw calls.
+- Submitted triangles.
+- CPU frame preparation time.
+- Frame-time percentiles.
+- GPU timing if available.
+- Temporary and resident memory estimates.
+- Loading and upload behavior.
+
+Do not guarantee a predefined FPS improvement.
+
+Do not extrapolate synthetic results into target-laptop performance claims.
+
+If real browser execution is unavailable, retain browser fixture and hardware benchmarks as NOT RUN and provide runnable local verification instructions.
+
+## 21. FRE-40 OUTSTANDING STATUS
+
+FRE-40 remains PARTIAL / BLOCKED.
+
+Do not repeat lengthy encoder installation attempts during A5.
+
+Preserve all existing KTX2 container handling, Basis transcoder integration, and Ultimate lossless texture behavior.
+
+Do not mark FRE-40 fully verified until actual required encoding and relevant verification are executed.
+
+## 22. REQUIRED DELIVERABLES
+
+Create:
+
+- docs/flux_runtime/04_FRE_A5_REPORT.md
+- docs/flux_runtime/RENDERING_OPTIMIZATION_ARCHITECTURE.md
+- docs/flux_runtime/VISIBILITY_AND_RENDER_PASS_POLICY.md
+- docs/flux_runtime/GPU_UPLOAD_AND_SHADER_POLICY.md
+- docs/flux_runtime/A5_PERFORMANCE_VALIDATION_GUIDE.md
+
+Update:
+
+- docs/flux_runtime/ACCEPTANCE_MATRIX.csv
+
+For every A5 technique report:
+
+- Implementation status.
+- Exact source paths.
+- Production call-path evidence.
+- Algorithm and representation used.
+- Test commands and actual results.
+- Memory-accounting integration.
+- Backend capability limitations.
+- Browser verification status.
+- Performance evidence or NOT RUN status.
+
+Verify all 59 authoritative specification checksums.
+
+Verify protected assets:
+
+- public/assets/model/Volvo240.glb
+- public/assets/flux-intro.mp4
+
+Preserve canonical SHA-256 values and byte sizes.
+
+Run TypeScript validation and production build.
+
+Only claim 11/11 A5 completion if all mandatory techniques are genuinely implemented, production-connected, and supported by the required evidence.
+
+## 23. STRICT SCOPE BOUNDARY
+
+Complete Phase 10.2.2-A5 only.
+
+Do not begin:
+
+- Phase 10.2.2-A6.
+- Phase 10.2.2-B.
+- External master asset integration.
+- Phase 11 UI redesign.
+- Steam Native Edition.
+- Native C++ migration.
+
+Do not download or integrate the 5.87 GB master asset collection.
+
+Use existing approved assets and deterministic synthetic fixtures.
+
+Do not modify the authoritative specification package.
+
+Do not fabricate completion status, performance improvements, browser results, or hardware benchmarks.
+
+Stop after delivering the A5 implementation and evidence-based completion report.
+
+Begin by inspecting the existing production rendering architecture and the authoritative A5 specifications.
